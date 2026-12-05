@@ -1,0 +1,523 @@
+{
+  "profile_id": "sample",
+  "profile_version": 1,
+  "display_name": "Fictional Additives Co. (made-up sample client)",
+  "confidential": false,
+  "about": "Public stand-in with the same shape as a real client profile. Every company, product and account here is made up. Web addresses use the reserved .example ending, so none can belong to a real company. Spend caps and other server settings are not kept here: they live only in the database settings table.",
+  "request_segments": [
+    {
+      "id": "coatings",
+      "label": "Paints and coatings",
+      "naics": [
+        "325510"
+      ],
+      "fit_segments": [
+        "sample_industrial",
+        "sample_decorative"
+      ]
+    },
+    {
+      "id": "inks",
+      "label": "Printing inks",
+      "naics": [
+        "325910"
+      ],
+      "fit_segments": [
+        "sample_inks"
+      ]
+    }
+  ],
+  "segment_map_status": "made-up sample mapping",
+  "classifier_segments": [
+    {
+      "segment": "industrial_oem",
+      "fit_segment": "sample_industrial"
+    },
+    {
+      "segment": "coil",
+      "fit_segment": "sample_industrial"
+    },
+    {
+      "segment": "wood",
+      "fit_segment": "sample_industrial"
+    },
+    {
+      "segment": "protective_marine",
+      "fit_segment": "sample_industrial"
+    },
+    {
+      "segment": "automotive_refinish",
+      "fit_segment": "sample_industrial"
+    },
+    {
+      "segment": "printing_inks",
+      "fit_segment": "sample_inks"
+    },
+    {
+      "segment": "pigment_dispersions",
+      "fit_segment": null
+    },
+    {
+      "segment": "architectural",
+      "fit_segment": "sample_decorative"
+    },
+    {
+      "segment": "powder_coating",
+      "fit_segment": "sample_not_a_customer"
+    },
+    {
+      "segment": "multiple",
+      "fit_segment": null
+    },
+    {
+      "segment": "not stated",
+      "fit_segment": null
+    }
+  ],
+  "classifier_segments_note": "Made-up sample mapping. A blank fit segment keeps the formulator's own route, with fit shown as 'not stated'",
+  "fit_segments": [
+    {
+      "id": "sample_industrial",
+      "label": "Made-up industrial coatings segment",
+      "fit": "strong",
+      "route": "leads",
+      "note": "Sample note",
+      "likely_families": [
+        "widget_dispersant"
+      ]
+    },
+    {
+      "id": "sample_decorative",
+      "label": "Made-up decorative paint segment",
+      "fit": "low_priority",
+      "route": "leads",
+      "note": "",
+      "likely_families": []
+    },
+    {
+      "id": "sample_inks",
+      "label": "Made-up ink segment",
+      "fit": "in_scope",
+      "route": "leads",
+      "note": "Sample note",
+      "likely_families": [
+        "widget_dispersant",
+        "gizmo_defoamer"
+      ]
+    },
+    {
+      "id": "sample_not_a_customer",
+      "label": "Made-up segment that is never a customer",
+      "fit": "not_a_customer",
+      "route": "screened_out",
+      "note": "Sample note",
+      "likely_families": []
+    }
+  ],
+  "likely_families_status": "made-up sample mapping",
+  "verdict_routing": [
+    {
+      "verdict": "formulator",
+      "route": "leads",
+      "note": "Companies that make the product"
+    },
+    {
+      "verdict": "applicator",
+      "route": "screened_out",
+      "note": "Companies that only apply the product"
+    },
+    {
+      "verdict": "distributor",
+      "route": "distributors",
+      "note": "Distributors and resellers"
+    },
+    {
+      "verdict": "other",
+      "route": "screened_out",
+      "note": "Makes something else, or outside the trade"
+    },
+    {
+      "verdict": "unclear",
+      "route": "screened_out",
+      "note": "Reason: Needs review"
+    }
+  ],
+  "product_families": [
+    {
+      "id": "widget_dispersant",
+      "name": "Widget Dispersant (made up)",
+      "plain_english": "A made-up product family",
+      "verified": true,
+      "source_note": "Made up for the sample"
+    },
+    {
+      "id": "gizmo_defoamer",
+      "name": "Gizmo Defoamer (made up)",
+      "plain_english": "Another made-up product family",
+      "verified": false,
+      "source_note": "Made up for the sample; shows how an unverified family looks"
+    }
+  ],
+  "contact_groups": [
+    {
+      "id": "technical",
+      "order": 1,
+      "max": 3,
+      "titles": [
+        "Technical Director",
+        "R&D Director",
+        "Lab Manager",
+        "Chief Chemist",
+        "Formulation Chemist",
+        "R&D Chemist"
+      ],
+      "title_phrases": [
+        "technical director",
+        "director technical",
+        "director of technical",
+        "technical services director",
+        "technical manager",
+        "technical services manager",
+        "manager technical",
+        "vice president technical",
+        "vice president technology",
+        "chief technology officer",
+        "research and development",
+        "research director",
+        "director of research",
+        "research manager",
+        "research chemist",
+        "lab manager",
+        "laboratory manager",
+        "lab director",
+        "laboratory director",
+        "lab supervisor",
+        "laboratory supervisor",
+        "chief chemist",
+        "formulation chemist",
+        "formulator",
+        "formulation manager",
+        "coatings chemist",
+        "paint chemist",
+        "ink chemist",
+        "polymer chemist",
+        "colour chemist",
+        "color chemist",
+        "development chemist",
+        "applications chemist",
+        "application chemist",
+        "product development manager",
+        "technology manager",
+        "technology director",
+        "quality control manager",
+        "quality control lab manager",
+        "plant chemist",
+        "chemist",
+        "director of technology",
+        "quality manager",
+        "quality assurance supervisor",
+        "directeur technique"
+      ],
+      "only_if_slot_free": false,
+      "only_below_employees": null,
+      "when_headcount_unknown": null
+    },
+    {
+      "id": "purchasing",
+      "order": 2,
+      "max": 2,
+      "titles": [
+        "Purchasing Manager",
+        "Procurement Manager",
+        "Director of Procurement"
+      ],
+      "title_phrases": [
+        "purchasing manager",
+        "manager purchasing",
+        "purchasing director",
+        "director of purchasing",
+        "head of purchasing",
+        "vice president purchasing",
+        "purchasing agent",
+        "purchasing supervisor",
+        "procurement manager",
+        "procurement director",
+        "director of procurement",
+        "head of procurement",
+        "vice president procurement",
+        "chief procurement officer",
+        "procurement specialist",
+        "buyer",
+        "sourcing manager",
+        "strategic sourcing",
+        "category manager raw materials",
+        "supply chain manager",
+        "materials manager"
+      ],
+      "only_if_slot_free": false,
+      "only_below_employees": null,
+      "when_headcount_unknown": null
+    },
+    {
+      "id": "owner",
+      "order": 3,
+      "max": 1,
+      "titles": [
+        "Owner",
+        "President",
+        "General Manager"
+      ],
+      "title_phrases": [
+        "owner",
+        "founder",
+        "proprietor",
+        "president",
+        "chief executive officer",
+        "general manager",
+        "managing director",
+        "managing partner",
+        "principal",
+        "propriétaire entreprise"
+      ],
+      "only_if_slot_free": true,
+      "only_below_employees": 50,
+      "when_headcount_unknown": "last_pass_unless_known_group"
+    }
+  ],
+  "contact_rules_note": "Same slot rules as a real profile: the owner may take a slot still free in the last pass when headcount is unknown, unless the company is on known_groups (P18, 20 Oct 2026)",
+  "title_matching": {
+    "about": "Title rules for chemical makers' technical, purchasing and owner contacts (scripts/titles.py). A title is evened out (lower case, '&' as 'and', punctuation removed, short forms in full); hand_sorted whole titles are checked first, then excluded phrases win, then the groups in order: a title is in a group when it holds one of its title_phrases as whole words. whole_title_only phrases count only as the whole title, seniority words aside. not_part_of stops 'president' counting inside 'vice president'. No match, no group: the title goes on the unmatched list for a person to sort.",
+    "short_forms": [
+      {
+        "from": "sr",
+        "to": "senior"
+      },
+      {
+        "from": "jr",
+        "to": "junior"
+      },
+      {
+        "from": "vp",
+        "to": "vice president"
+      },
+      {
+        "from": "svp",
+        "to": "senior vice president"
+      },
+      {
+        "from": "dir",
+        "to": "director"
+      },
+      {
+        "from": "mgr",
+        "to": "manager"
+      },
+      {
+        "from": "mngr",
+        "to": "manager"
+      },
+      {
+        "from": "r and d",
+        "to": "research and development"
+      },
+      {
+        "from": "ceo",
+        "to": "chief executive officer"
+      },
+      {
+        "from": "cto",
+        "to": "chief technology officer"
+      },
+      {
+        "from": "gm",
+        "to": "general manager"
+      },
+      {
+        "from": "qc",
+        "to": "quality control"
+      }
+    ],
+    "excluded_phrases": [
+      "sales",
+      "marketing",
+      "customer service",
+      "account",
+      "business development",
+      "human resources",
+      "hr",
+      "finance",
+      "accounting",
+      "controller",
+      "it",
+      "information technology",
+      "logistics",
+      "warehouse",
+      "shipping",
+      "receiving",
+      "maintenance",
+      "safety",
+      "ehs",
+      "intern",
+      "student",
+      "co op",
+      "retired",
+      "former",
+      "assistant to"
+    ],
+    "seniority_words": [
+      "senior",
+      "lead",
+      "principal",
+      "chief",
+      "head of",
+      "global",
+      "corporate",
+      "north american",
+      "canadian",
+      "associate",
+      "assistant"
+    ],
+    "whole_title_only": [
+      "chemist",
+      "principal"
+    ],
+    "not_part_of": [
+      {
+        "phrase": "president",
+        "part_of": "vice president"
+      }
+    ],
+    "hand_sorted": [
+      {
+        "title": "technical director for sales support",
+        "group": "technical"
+      }
+    ]
+  },
+  "known_groups": [
+    {
+      "name": "Big Parent Group (made up)",
+      "domains": [
+        "bigparent.example"
+      ]
+    }
+  ],
+  "known_groups_note": "Made up: shows a group whose companies never get an owner contact when headcount is unknown",
+  "existing_accounts": [
+    {
+      "name": "Imaginary Paint Works Ltd. (made up)",
+      "city": "Toronto",
+      "region": "ON",
+      "country": "CA",
+      "domains": [
+        "imaginary-paint-works.example"
+      ],
+      "domains_status": "made up"
+    },
+    {
+      "name": "Pretend Inks Inc. (made up)",
+      "city": "Hamilton",
+      "region": "ON",
+      "country": "CA",
+      "domains": [],
+      "domains_status": "made up; shows an account with no confirmed domain"
+    }
+  ],
+  "existing_account_matching": "By website domain only",
+  "ranking": [
+    {
+      "order": 1,
+      "rule": "ownership",
+      "direction": "independent_first"
+    },
+    {
+      "order": 2,
+      "rule": "employees",
+      "direction": "largest_first_unknown_last"
+    },
+    {
+      "order": 3,
+      "rule": "revenue",
+      "direction": "largest_first_tie_break"
+    },
+    {
+      "order": 4,
+      "rule": "location",
+      "direction": "country_then_province_then_city"
+    },
+    {
+      "order": 5,
+      "rule": "contacts",
+      "direction": "contact_group_order"
+    }
+  ],
+  "fit_score": {
+    "about": "Made-up weights for the public sample. Leads are ranked by this score, 0 to 100; ties follow the ranking list above. The parts' points add up to 100. by_fit lists each fit rating a leads segment uses; headcount bands run on from 0 with no gaps, the last open-ended; distance bands rise, the last open-ended",
+    "segment": {
+      "points": 50,
+      "by_fit": [
+        {
+          "fit": "strong",
+          "score": 50
+        },
+        {
+          "fit": "in_scope",
+          "score": 35
+        },
+        {
+          "fit": "low_priority",
+          "score": 15
+        }
+      ],
+      "not_stated": 25
+    },
+    "headcount": {
+      "points": 20,
+      "bands": [
+        {
+          "from": 0,
+          "to": 9,
+          "score": 8
+        },
+        {
+          "from": 10,
+          "to": 249,
+          "score": 20
+        },
+        {
+          "from": 250,
+          "to": null,
+          "score": 12
+        }
+      ],
+      "unknown": 10
+    },
+    "ownership": {
+      "points": 15,
+      "independent": 15,
+      "multinational": 5,
+      "unknown": 10
+    },
+    "distance": {
+      "points": 15,
+      "bands": [
+        {
+          "up_to_km": 50,
+          "score": 15
+        },
+        {
+          "up_to_km": null,
+          "score": 6
+        }
+      ],
+      "unknown": 6
+    }
+  },
+  "open_questions": [
+    {
+      "id": "sample-1",
+      "question": "A made-up open question",
+      "settle_at": "Never (sample)"
+    }
+  ]
+}

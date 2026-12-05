@@ -1,0 +1,17 @@
+# gitleaks settings for this repo: the standard rules, plus the secrets this build uses
+# that the standard rules may miss.
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "discord-webhook-url"
+description = "Discord webhook address (anyone holding it can post to the alert channel)"
+regex = '''https://(?:ptb\.|canary\.)?discord(?:app)?\.com/api/webhooks/\d+/[A-Za-z0-9_\-]{20,}'''
+keywords = ["discord.com/api/webhooks", "discordapp.com/api/webhooks"]
+
+[[rules]]
+id = "postgres-url-with-password"
+description = "Postgres connection address with a password in it"
+regex = '''postgres(?:ql)?://[^:\s/]+:[^@\s]{4,}@'''
+keywords = ["postgres://", "postgresql://"]

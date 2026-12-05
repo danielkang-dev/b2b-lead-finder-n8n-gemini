@@ -1,0 +1,21 @@
+#!/bin/sh
+# Secret scan before every commit (build standards, section 7; review M3).
+# Turned on once per clone with:  git config core.hooksPath scripts/hooks
+# Fails closed: no gitleaks means no commit.
+
+if ! command -v gitleaks >/dev/null 2>&1; then
+  echo "pre-commit: gitleaks is not installed, so the commit is blocked." >&2
+  echo "Install it (brew install gitleaks), then commit again." >&2
+  exit 1
+fi
+
+repo_root="$(git rev-parse --show-toplevel)" || exit 1
+
+gitleaks git --pre-commit --staged --redact --no-banner \
+  --config "$repo_root/.gitleaks.toml" "$repo_root"
+status=$?
+
+if [ "$status" -ne 0 ]; then
+  echo "pre-commit: gitleaks found a possible secret in the staged changes. Commit blocked." >&2
+  exit "$status"
+fi

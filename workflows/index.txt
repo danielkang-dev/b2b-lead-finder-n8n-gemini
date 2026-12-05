@@ -1,0 +1,20 @@
+# Every workflow in this build: its fixed id and its file in workflows/.
+# The one list: scripts/n8n_import.sh (imports and publishes each), n8n_export.sh,
+# clean_export.py, tests/export_check.py and tests/n8n_reimport.sh all read it,
+# so a new workflow is added here and nowhere else (Phase 2 step 5, 21 Oct 2026).
+# One line each: <id> <file>. Ids are 16 characters, like n8n's own.
+LgErrorWorkflow1 error-workflow.json
+LgMainPipeline01 main-pipeline.json
+LgTestWebhook001 test-webhook.json
+LgNormalise00001 normalise.json
+LgSourceFilter01 source-filter.json
+LgReadSite000001 read-site.json
+LgTrySites000001 try-sites.json
+LgFindWebsite001 find-website.json
+LgCheckReply0001 check-reply.json
+LgClassify000001 classify.json
+LgTimeoutProbe01 timeout-probe.json
+LgTimeoutProbe02 timeout-probe-run.json
+LgMcpTool0000001 mcp-tool.json
+LgMcpStart000001 mcp-start.json
+LgMcpStatus00001 mcp-status.json

@@ -1,0 +1,131 @@
+{
+  "id": "LgMcpTool0000001",
+  "name": "Lead gen: MCP tool (localhost only)",
+  "nodes": [
+    {
+      "id": "0b6f2a10-0023-4e23-9a23-000000000001",
+      "name": "MCP server",
+      "type": "@n8n/n8n-nodes-langchain.mcpTrigger",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "0b6f2a10-0023-4e23-9a23-0000000000a1",
+      "notes": "http://127.0.0.1:5690/mcp/leadgen, for Claude Code (.mcp.json). Localhost only, no token, like the test workflow (review P22 was droplet-only); never published on a public address (RUNBOOK.md). Two tools: start_search (test runs only in v1, Daniel 13 Nov 2026) and search_status.",
+      "parameters": {
+        "path": "leadgen"
+      }
+    },
+    {
+      "id": "0b6f2a10-0023-4e23-9a23-000000000002",
+      "name": "start_search",
+      "type": "@n8n/n8n-nodes-langchain.toolWorkflow",
+      "typeVersion": 2.2,
+      "position": [
+        -120,
+        220
+      ],
+      "parameters": {
+        "description": "Start a lead search for Daniel's lead generation tool, as a TEST RUN: in v1 this tool never runs a real search, never calls an outside service and never spends (real runs are started by Daniel himself). The pipeline checks the request and writes a run-log row. Returns the reply from docs/CONTRACT.md section 4: ok, search_id, status ('completed' for a good request, 'rejected' with every error for a bad one), test_run (always true here). The request is a JSON object with: profile (e.g. 'sample'), country ('CA'), centre (e.g. 'Toronto, ON') with radius_km (1 to 500), or province ('ON') instead, segments (a list, e.g. ['coatings']), spend_cap_usd (0 to 10), and optionally max_contacts_per_company (1 to 5) and dry_run (true or false). Any other field is refused.",
+        "workflowId": {
+          "__rl": true,
+          "value": "LgMcpStart000001",
+          "mode": "id"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "request": "={{ $fromAI('request', 'The search request: a JSON object with the fields in this tool description', 'json') }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "request",
+              "displayName": "request",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "any",
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        }
+      }
+    },
+    {
+      "id": "0b6f2a10-0023-4e23-9a23-000000000003",
+      "name": "search_status",
+      "type": "@n8n/n8n-nodes-langchain.toolWorkflow",
+      "typeVersion": 2.2,
+      "position": [
+        120,
+        220
+      ],
+      "parameters": {
+        "description": "Show the final status of a lead search from its run log: status (running, completed, rejected or failed), whether it was a test run or a dry run, counts per stage, spend in US$, the failure summary and the n8n execution_id that leads to its error_log row. Give search_id for one search, or 0 for the latest 5. A run still 'running' 45 minutes after it started carries a time_limit_note: treat it as failed.",
+        "workflowId": {
+          "__rl": true,
+          "value": "LgMcpStatus00001",
+          "mode": "id"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "search_id": "={{ $fromAI('search_id', 'The search id, or 0 for the latest 5 searches', 'number') }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "search_id",
+              "displayName": "search_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "number",
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        }
+      }
+    }
+  ],
+  "connections": {
+    "start_search": {
+      "ai_tool": [
+        [
+          {
+            "node": "MCP server",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "search_status": {
+      "ai_tool": [
+        [
+          {
+            "node": "MCP server",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "errorWorkflow": "LgErrorWorkflow1",
+    "executionTimeout": 2700
+  },
+  "active": false,
+  "pinData": {},
+  "tags": []
+}

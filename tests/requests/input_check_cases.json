@@ -1,0 +1,173 @@
+{
+  "about": "Saved test requests for the input check (docs/CONTRACT.md sections 1 to 4, contract version 3). Every case is sent as a test run (the test workflow's default): it stops after the input check, so no case ever calls an outside service or spends (open item 21). A case may give stored_request when the request can't be stored exactly as sent (a NUL character). Run against the test workflow by tests/request_cases.py (from step 9 of Gate S), and re-run at every gate by scripts/check.sh. Server settings assumed: allowed_countries CA, allowed_provinces ON, the six Ontario centres. Spend limits are never hard-coded: a value written as {\"from_setting\": \"<key>\", \"plus\": <number>} is filled in by the test runner from the settings table at run time (setting value + plus), so a cap raise doesn't break the tests; spend-cap messages are checked only up to the number. Each bad case must return ok false, status rejected, and an error for every listed field whose message contains the listed text. Each case must also leave one run-log row and no error_log row.",
+  "cases": [
+    {
+      "name": "good-sample-toronto",
+      "request": { "profile": "sample", "country": "CA", "centre": "Toronto, ON", "radius_km": 100, "province": null, "segments": ["coatings", "inks"], "spend_cap_usd": 10, "max_contacts_per_company": 5, "dry_run": false },
+      "expect": { "ok": true, "status": "completed", "effective_spend_cap_usd": 10 }
+    },
+    {
+      "name": "good-sample-province-defaults",
+      "request": { "profile": "sample", "province": "ON", "segments": ["inks"], "spend_cap_usd": 0 },
+      "expect": { "ok": true, "status": "completed", "effective_spend_cap_usd": 0 }
+    },
+    {
+      "name": "good-dry-run-cap-lowered",
+      "request": { "profile": "sample", "centre": "Hamilton, ON", "radius_km": 50, "segments": ["coatings"], "spend_cap_usd": 10, "dry_run": true },
+      "expect": { "ok": true, "status": "completed", "effective_spend_cap_usd": { "from_setting": "dry_run_cap_usd", "plus": 0 } }
+    },
+    {
+      "name": "edge-spend-cap-exactly-the-limit",
+      "request": { "profile": "sample", "centre": "Toronto, ON", "radius_km": 100, "segments": ["inks"], "spend_cap_usd": { "from_setting": "max_spend_per_search_usd", "plus": 0 } },
+      "expect": { "ok": true, "status": "completed", "effective_spend_cap_usd": { "from_setting": "max_spend_per_search_usd", "plus": 0 } }
+    },
+    {
+      "name": "edge-spend-cap-one-cent-over",
+      "request": { "profile": "sample", "centre": "Toronto, ON", "radius_km": 100, "segments": ["inks"], "spend_cap_usd": { "from_setting": "max_spend_per_search_usd", "plus": 0.01 } },
+      "expect": { "ok": false, "status": "rejected", "errors": [ { "field": "spend_cap_usd", "message_contains": "spend_cap_usd must be a number from 0 to " } ] }
+    },
+    {
+      "name": "bad-not-an-object",
+      "request": ["sample"],
+      "expect": { "ok": false, "status": "rejected", "errors": [ { "field": null, "message_contains": "The request must be a JSON object." } ] }
+    },
+    {
+      "name": "bad-unknown-field",
+      "request": { "profile": "sample", "centre": "Toronto, ON", "radius": 100, "segments": ["inks"], "spend_cap_usd": 5 },
+      "expect": { "ok": false, "status": "rejected", "errors": [ { "field": "radius", "message_contains": "Unknown field 'radius'." }, { "field": "radius_km", "message_contains": "radius_km must be a whole number from 1 to 500." } ] }
+    },
+    {
+      "name": "bad-missing-required",
+      "request": { "profile": "sample", "centre": "Toronto, ON", "radius_km": 100, "segments": ["inks"] },
+      "expect": { "ok": false, "status": "rejected", "errors": [ { "field": "spend_cap_usd", "message_contains": "Missing required field 'spend_cap_usd'." } ] }
+    },
+    {
+      "name": "bad-unknown-profile",
+      "request": { "profile": "nosuchclient", "centre": "Toronto, ON", "radius_km": 100, "segments": ["inks"], "spend_cap_usd": 5 },
+      "expect": { "ok": false, "status": "rejected", "errors": [ { "field": "profile", "message_contains": "Profile 'nosuchclient' doesn't exist." } ] }
+    },
+    {
+      "name": "bad-country-us",
+      "request": { "profile": "sample", "country": "US", "centre": "Toronto, ON", "radius_km": 100, "segments": ["inks"], "spend_cap_usd": 5 },
+      "expect": { "ok": false, "status": "rejected", "errors": [ { "field": "country", "message_contains": "Country must be one of: CA." } ] }
+    },
+    {
+      "name": "bad-centre-and-province",
+      "request": { "profile": "sample", "centre": "Toronto, ON", "radius_km": 100, "province": "ON", "segments": ["inks"], "spend_cap_usd": 5 },
+      "expect": { "ok": false, "status": "rejected", "errors": [ { "field": "centre", "message_contains": "Give either centre (with radius_km) or province, not both." } ] }
+    },
+    {
+      "name": "bad-neither-centre-nor-province",
+      "request": { "profile": "sample", "segments": ["inks"], "spend_cap_usd": 5 },
+      "expect": { "ok": false, "status": "rejected", "errors": [ { "field": "centre", "message_contains": "Give either centre (with radius_km) or province." } ] }
+    },
+    {
+      "name": "bad-centre-not-on-list",
+      "request": { "profile": "sample", "centre": "Vancouver, BC", "radius_km": 100, "segments": ["inks"], "spend_cap_usd": 5 },
+      "expect": { "ok": false, "status": "rejected", "errors": [ { "field": "centre", "message_contains": "Centre 'Vancouver, BC' isn't on the list." } ] }
+    },
+    {
+      "name": "bad-radius-zero",
+      "request": { "profile": "sample", "centre": "Toronto, ON", "radius_km": 0, "segments": ["inks"], "spend_cap_usd": 5 },
+      "expect": { "ok": false, "status": "rejected", "errors": [ { "field": "radius_km", "message_contains": "radius_km must be a whole number from 1 to 500." } ] }
+    },
+    {
+      "name": "bad-radius-too-big",
+      "request": { "profile": "sample", "centre": "Toronto, ON", "radius_km": 501, "segments": ["inks"], "spend_cap_usd": 5 },
+      "expect": { "ok": false, "status": "rejected", "errors": [ { "field": "radius_km", "message_contains": "radius_km must be a whole number from 1 to 500." } ] }
+    },
+    {
+      "name": "bad-radius-not-whole",
+      "request": { "profile": "sample", "centre": "Toronto, ON", "radius_km": 100.5, "segments": ["inks"], "spend_cap_usd": 5 },
+      "expect": { "ok": false, "status": "rejected", "errors": [ { "field": "radius_km", "message_contains": "radius_km must be a whole number from 1 to 500." } ] }
+    },
+    {
+      "name": "bad-radius-with-province",
+      "request": { "profile": "sample", "province": "ON", "radius_km": 100, "segments": ["inks"], "spend_cap_usd": 5 },
+      "expect": { "ok": false, "status": "rejected", "errors": [ { "field": "radius_km", "message_contains": "radius_km is only used with centre." } ] }
+    },
+    {
+      "name": "bad-province-not-allowed",
+      "request": { "profile": "sample", "province": "QC", "segments": ["inks"], "spend_cap_usd": 5 },
+      "expect": { "ok": false, "status": "rejected", "errors": [ { "field": "province", "message_contains": "Province must be one of: ON." } ] }
+    },
+    {
+      "name": "bad-segments-empty",
+      "request": { "profile": "sample", "centre": "Toronto, ON", "radius_km": 100, "segments": [], "spend_cap_usd": 5 },
+      "expect": { "ok": false, "status": "rejected", "errors": [ { "field": "segments", "message_contains": "segments must list at least one segment." } ] }
+    },
+    {
+      "name": "bad-segment-not-in-profile",
+      "request": { "profile": "sample", "centre": "Toronto, ON", "radius_km": 100, "segments": ["pigment_dispersions"], "spend_cap_usd": 5 },
+      "expect": { "ok": false, "status": "rejected", "errors": [ { "field": "segments", "message_contains": "Segment 'pigment_dispersions' isn't in the 'sample' profile." } ] }
+    },
+    {
+      "name": "bad-segment-repeated",
+      "request": { "profile": "sample", "centre": "Toronto, ON", "radius_km": 100, "segments": ["inks", "inks"], "spend_cap_usd": 5 },
+      "expect": { "ok": false, "status": "rejected", "errors": [ { "field": "segments", "message_contains": "segments lists 'inks' more than once." } ] }
+    },
+    {
+      "name": "bad-spend-cap-over-limit",
+      "request": { "profile": "sample", "centre": "Toronto, ON", "radius_km": 100, "segments": ["inks"], "spend_cap_usd": 1000000 },
+      "expect": { "ok": false, "status": "rejected", "errors": [ { "field": "spend_cap_usd", "message_contains": "spend_cap_usd must be a number from 0 to " } ] }
+    },
+    {
+      "name": "bad-spend-cap-negative",
+      "request": { "profile": "sample", "centre": "Toronto, ON", "radius_km": 100, "segments": ["inks"], "spend_cap_usd": -1 },
+      "expect": { "ok": false, "status": "rejected", "errors": [ { "field": "spend_cap_usd", "message_contains": "spend_cap_usd must be a number from 0 to " } ] }
+    },
+    {
+      "name": "bad-contacts-zero",
+      "request": { "profile": "sample", "centre": "Toronto, ON", "radius_km": 100, "segments": ["inks"], "spend_cap_usd": 5, "max_contacts_per_company": 0 },
+      "expect": { "ok": false, "status": "rejected", "errors": [ { "field": "max_contacts_per_company", "message_contains": "max_contacts_per_company must be a whole number from 1 to 5." } ] }
+    },
+    {
+      "name": "bad-contacts-six",
+      "request": { "profile": "sample", "centre": "Toronto, ON", "radius_km": 100, "segments": ["inks"], "spend_cap_usd": 5, "max_contacts_per_company": 6 },
+      "expect": { "ok": false, "status": "rejected", "errors": [ { "field": "max_contacts_per_company", "message_contains": "max_contacts_per_company must be a whole number from 1 to 5." } ] }
+    },
+    {
+      "name": "bad-dry-run-not-boolean",
+      "request": { "profile": "sample", "centre": "Toronto, ON", "radius_km": 100, "segments": ["inks"], "spend_cap_usd": 5, "dry_run": "yes" },
+      "expect": { "ok": false, "status": "rejected", "errors": [ { "field": "dry_run", "message_contains": "dry_run must be true or false." } ] }
+    },
+    {
+      "name": "bad-several-problems-at-once",
+      "request": { "profile": "sample", "country": "US", "centre": "Toronto, ON", "radius_km": 0, "segments": ["inks"], "spend_cap_usd": 1000000 },
+      "expect": { "ok": false, "status": "rejected", "errors": [ { "field": "country", "message_contains": "Country must be one of: CA." }, { "field": "radius_km", "message_contains": "radius_km must be a whole number from 1 to 500." }, { "field": "spend_cap_usd", "message_contains": "spend_cap_usd must be a number from 0 to " } ] }
+    },
+    {
+      "name": "bad-test-mode-inside-the-request",
+      "request": { "profile": "sample", "province": "ON", "segments": ["inks"], "spend_cap_usd": 0, "test_mode": false },
+      "expect": { "ok": false, "status": "rejected", "errors": [ { "field": "test_mode", "message_contains": "Unknown field 'test_mode'." } ] }
+    },
+    {
+      "name": "bad-nul-character",
+      "request": { "profile": "sample", "centre": "Toronto, ON", "radius_km": 100, "segments": ["inks\u0000"], "spend_cap_usd": 1 },
+      "expect": { "ok": false, "status": "rejected", "errors": [ { "field": null, "message_contains": "The request contains a NUL character (\\u0000), which isn't allowed." }, { "field": "segments", "message_contains": "Segment 'inks\\u0000' isn't in the 'sample' profile." } ], "stored_request": { "profile": "sample", "centre": "Toronto, ON", "radius_km": 100, "segments": ["inks\\u0000"], "spend_cap_usd": 1 } }
+    },
+    {
+      "name": "good-company-limit-beside-the-request",
+      "front_end": { "company_limit": "1" },
+      "request": { "profile": "sample", "centre": "Toronto, ON", "radius_km": 100, "segments": ["inks"], "spend_cap_usd": 1 },
+      "expect": { "ok": true, "status": "completed", "effective_spend_cap_usd": 1 }
+    },
+    {
+      "name": "bad-company-limit-not-a-whole-number",
+      "front_end": { "company_limit": "two" },
+      "request": { "profile": "sample", "centre": "Toronto, ON", "radius_km": 100, "segments": ["inks"], "spend_cap_usd": 1 },
+      "expect": { "ok": false, "status": "rejected", "errors": [ { "field": "company_limit", "message_contains": "company_limit must be a whole number of 1 or more." } ] }
+    },
+    {
+      "name": "bad-company-limit-zero",
+      "front_end": { "company_limit": "0" },
+      "request": { "profile": "sample", "centre": "Toronto, ON", "radius_km": 100, "segments": ["inks"], "spend_cap_usd": 1 },
+      "expect": { "ok": false, "status": "rejected", "errors": [ { "field": "company_limit", "message_contains": "company_limit must be a whole number of 1 or more." } ] }
+    },
+    {
+      "name": "bad-company-limit-inside-the-request",
+      "request": { "profile": "sample", "centre": "Toronto, ON", "radius_km": 100, "segments": ["inks"], "spend_cap_usd": 1, "company_limit": 1 },
+      "expect": { "ok": false, "status": "rejected", "errors": [ { "field": "company_limit", "message_contains": "Unknown field 'company_limit'." } ] }
+    }
+  ]
+}

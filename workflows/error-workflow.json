@@ -1,0 +1,60 @@
+{
+  "id": "LgErrorWorkflow1",
+  "name": "Lead gen: error workflow",
+  "nodes": [
+    {
+      "id": "0b6f2a10-0001-4e01-9a01-000000000001",
+      "name": "When a lead-gen workflow fails",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "0b6f2a10-0001-4e01-9a01-000000000002",
+      "name": "Write error_log row",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        260,
+        0
+      ],
+      "notes": "Records the full detail in error_log. If the failed execution has a running search, marks that run-log row failed in the same statement and links the error to it. The whole error payload is passed as one JSON parameter.",
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH e AS (\n  SELECT $1::jsonb AS j\n), failed AS (\n  UPDATE searches s\n     SET status = 'failed',\n         failure_summary = left(coalesce((SELECT j->'execution'->'error'->>'message' FROM e), 'unknown error'), 500),\n         finished_at = now()\n   WHERE s.n8n_execution_id = (SELECT j->'execution'->>'id' FROM e)\n     AND s.status = 'running'\n  RETURNING s.search_id\n)\nINSERT INTO error_log (workflow_id, workflow_name, node_name, execution_id, search_id, message, detail)\nSELECT j->'workflow'->>'id',\n       j->'workflow'->>'name',\n       coalesce(j->'execution'->'error'->'node'->>'name',\n                j->'execution'->>'lastNodeExecuted',\n                j->'trigger'->'error'->'node'->>'name'),\n       j->'execution'->>'id',\n       (SELECT search_id FROM failed LIMIT 1),\n       coalesce(nullif(j->'execution'->'error'->>'message', ''),\n                nullif(j->'trigger'->'error'->>'message', ''),\n                'unknown error'),\n       j\n  FROM e\nRETURNING error_id, search_id, execution_id;",
+        "options": {
+          "queryReplacement": "={{ [ $json ] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "REPLACE_ME",
+          "name": "leadgen_app (leadgen)"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "When a lead-gen workflow fails": {
+      "main": [
+        [
+          {
+            "node": "Write error_log row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false,
+  "pinData": {},
+  "tags": []
+}

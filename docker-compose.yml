@@ -1,0 +1,13 @@
+# Entry point for this build's local stack (Gate S step 6). Run from the repo folder:
+#   docker compose up -d
+#
+# The services are in compose/stack.yml. This file only points Compose at the
+# secrets file, which lives outside the repo (STATUS.md open item 14), so a
+# search inside the repo can never read it and `docker compose` needs no extra
+# flags. Each service picks only the values it needs from that file.
+name: b2b-lead-finder
+
+include:
+  - path: compose/stack.yml
+    project_directory: .
+    env_file: ${HOME}/.config/lead-gen/.env

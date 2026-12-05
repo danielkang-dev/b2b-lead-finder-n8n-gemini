@@ -1,0 +1,943 @@
+{
+ "unit": "check_reply",
+ "about": "Saved Gemini replies for the reply check (MVP session 1; Phase 0's check_reply and quote_check). Made-up company and .example pages only. A case with a failure in expect is a bad AI reply: tests/classify_cases.py also sends each of those through the classify sub-workflow and the save, and checks nothing is saved.",
+ "base_input": {
+  "model": "gemini-3.8-flash",
+  "segments": [
+   "industrial_oem",
+   "coil",
+   "wood",
+   "protective_marine",
+   "automotive_refinish",
+   "printing_inks",
+   "pigment_dispersions",
+   "architectural",
+   "powder_coating",
+   "multiple",
+   "not stated"
+  ],
+  "pages": [
+   {
+    "url": "https://acme-coatings.example/",
+    "text": "Welcome to Acme Coatings (made up). We serve Ontario manufacturers from our plant in Vaughan."
+   },
+   {
+    "url": "https://acme-coatings.example/about",
+    "text": "Acme Coatings has been manufacturing industrial powder coatings and liquid paints in Ontario since 1980.\nWe also apply coatings for local job shops."
+   }
+  ]
+ },
+ "cases": [
+  {
+   "name": "a formulator whose quote is on its cited page is kept",
+   "input": {
+    "status": 200,
+    "body": {
+     "candidates": [
+      {
+       "finishReason": "STOP",
+       "content": {
+        "parts": [
+         {
+          "text": "Weighing the pages.",
+          "thought": true
+         },
+         {
+          "text": "{\"verdict\": \"formulator\", \"segment\": \"powder_coating\", \"confidence\": 0.95, \"quote\": \"manufacturing industrial powder coatings and liquid paints\", \"page\": \"https://acme-coatings.example/about\"}"
+         }
+        ]
+       }
+      }
+     ],
+     "usageMetadata": {
+      "promptTokenCount": 900,
+      "candidatesTokenCount": 60,
+      "thoughtsTokenCount": 200
+     },
+     "modelVersion": "gemini-3.8-flash"
+    }
+   },
+   "expect": {
+    "failure": "",
+    "verdict": "formulator",
+    "model_verdict": "formulator",
+    "segment": "powder_coating",
+    "quote_found": true,
+    "page": "https://acme-coatings.example/about"
+   }
+  },
+  {
+   "name": "an applicator with segment none is kept, segment blank",
+   "input": {
+    "status": 200,
+    "body": {
+     "candidates": [
+      {
+       "finishReason": "STOP",
+       "content": {
+        "parts": [
+         {
+          "text": "Weighing the pages.",
+          "thought": true
+         },
+         {
+          "text": "{\"verdict\": \"applicator\", \"segment\": \"none\", \"confidence\": 0.95, \"quote\": \"We also apply coatings for local job shops\", \"page\": \"https://acme-coatings.example/about\"}"
+         }
+        ]
+       }
+      }
+     ],
+     "usageMetadata": {
+      "promptTokenCount": 900,
+      "candidatesTokenCount": 60,
+      "thoughtsTokenCount": 200
+     },
+     "modelVersion": "gemini-3.8-flash"
+    }
+   },
+   "expect": {
+    "failure": "",
+    "verdict": "applicator",
+    "segment": "",
+    "quote_found": true
+   }
+  },
+  {
+   "name": "unclear with no quote and no page is kept as unclear",
+   "input": {
+    "status": 200,
+    "body": {
+     "candidates": [
+      {
+       "finishReason": "STOP",
+       "content": {
+        "parts": [
+         {
+          "text": "Weighing the pages.",
+          "thought": true
+         },
+         {
+          "text": "{\"verdict\": \"unclear\", \"segment\": \"none\", \"confidence\": 0.95, \"quote\": \"\", \"page\": \"\"}"
+         }
+        ]
+       }
+      }
+     ],
+     "usageMetadata": {
+      "promptTokenCount": 900,
+      "candidatesTokenCount": 60,
+      "thoughtsTokenCount": 200
+     },
+     "modelVersion": "gemini-3.8-flash"
+    }
+   },
+   "expect": {
+    "failure": "",
+    "verdict": "unclear",
+    "model_verdict": "unclear",
+    "quote_found": false,
+    "quote_note": "no quote"
+   }
+  },
+  {
+   "name": "segment 'not stated' is allowed for a formulator (stored as not_stated later)",
+   "input": {
+    "status": 200,
+    "body": {
+     "candidates": [
+      {
+       "finishReason": "STOP",
+       "content": {
+        "parts": [
+         {
+          "text": "Weighing the pages.",
+          "thought": true
+         },
+         {
+          "text": "{\"verdict\": \"formulator\", \"segment\": \"not stated\", \"confidence\": 0.95, \"quote\": \"manufacturing industrial powder coatings and liquid paints\", \"page\": \"https://acme-coatings.example/about\"}"
+         }
+        ]
+       }
+      }
+     ],
+     "usageMetadata": {
+      "promptTokenCount": 900,
+      "candidatesTokenCount": 60,
+      "thoughtsTokenCount": 200
+     },
+     "modelVersion": "gemini-3.8-flash"
+    }
+   },
+   "expect": {
+    "failure": "",
+    "verdict": "formulator",
+    "segment": "not stated"
+   }
+  },
+  {
+   "name": "a quote matches after evening out capitals, marks and line breaks",
+   "input": {
+    "status": 200,
+    "body": {
+     "candidates": [
+      {
+       "finishReason": "STOP",
+       "content": {
+        "parts": [
+         {
+          "text": "Weighing the pages.",
+          "thought": true
+         },
+         {
+          "text": "{\"verdict\": \"formulator\", \"segment\": \"powder_coating\", \"confidence\": 0.95, \"quote\": \"MANUFACTURING industrial powder-coatings, and liquid paints\", \"page\": \"https://acme-coatings.example/about\"}"
+         }
+        ]
+       }
+      }
+     ],
+     "usageMetadata": {
+      "promptTokenCount": 900,
+      "candidatesTokenCount": 60,
+      "thoughtsTokenCount": 200
+     },
+     "modelVersion": "gemini-3.8-flash"
+    }
+   },
+   "expect": {
+    "failure": "",
+    "verdict": "formulator",
+    "quote_found": true
+   }
+  },
+  {
+   "name": "the page address is trimmed before it's matched",
+   "input": {
+    "status": 200,
+    "body": {
+     "candidates": [
+      {
+       "finishReason": "STOP",
+       "content": {
+        "parts": [
+         {
+          "text": "Weighing the pages.",
+          "thought": true
+         },
+         {
+          "text": "{\"verdict\": \"formulator\", \"segment\": \"powder_coating\", \"confidence\": 0.95, \"quote\": \"manufacturing industrial powder coatings and liquid paints\", \"page\": \"  https://acme-coatings.example/about \"}"
+         }
+        ]
+       }
+      }
+     ],
+     "usageMetadata": {
+      "promptTokenCount": 900,
+      "candidatesTokenCount": 60,
+      "thoughtsTokenCount": 200
+     },
+     "modelVersion": "gemini-3.8-flash"
+    }
+   },
+   "expect": {
+    "failure": "",
+    "verdict": "formulator",
+    "page": "https://acme-coatings.example/about",
+    "quote_found": true
+   }
+  },
+  {
+   "name": "a quote under 5 words makes the verdict unclear",
+   "input": {
+    "status": 200,
+    "body": {
+     "candidates": [
+      {
+       "finishReason": "STOP",
+       "content": {
+        "parts": [
+         {
+          "text": "Weighing the pages.",
+          "thought": true
+         },
+         {
+          "text": "{\"verdict\": \"formulator\", \"segment\": \"powder_coating\", \"confidence\": 0.95, \"quote\": \"powder coatings and paints\", \"page\": \"https://acme-coatings.example/about\"}"
+         }
+        ]
+       }
+      }
+     ],
+     "usageMetadata": {
+      "promptTokenCount": 900,
+      "candidatesTokenCount": 60,
+      "thoughtsTokenCount": 200
+     },
+     "modelVersion": "gemini-3.8-flash"
+    }
+   },
+   "expect": {
+    "failure": "",
+    "verdict": "unclear",
+    "model_verdict": "formulator",
+    "quote_found": false,
+    "quote_note": "quote under 5 words"
+   }
+  },
+  {
+   "name": "a quote on another page than the one cited makes it unclear",
+   "input": {
+    "status": 200,
+    "body": {
+     "candidates": [
+      {
+       "finishReason": "STOP",
+       "content": {
+        "parts": [
+         {
+          "text": "Weighing the pages.",
+          "thought": true
+         },
+         {
+          "text": "{\"verdict\": \"formulator\", \"segment\": \"powder_coating\", \"confidence\": 0.95, \"quote\": \"manufacturing industrial powder coatings and liquid paints\", \"page\": \"https://acme-coatings.example/\"}"
+         }
+        ]
+       }
+      }
+     ],
+     "usageMetadata": {
+      "promptTokenCount": 900,
+      "candidatesTokenCount": 60,
+      "thoughtsTokenCount": 200
+     },
+     "modelVersion": "gemini-3.8-flash"
+    }
+   },
+   "expect": {
+    "failure": "",
+    "verdict": "unclear",
+    "model_verdict": "formulator",
+    "quote_note": "quote is on another page sent, not the one cited"
+   }
+  },
+  {
+   "name": "a quote on no page sent makes it unclear",
+   "input": {
+    "status": 200,
+    "body": {
+     "candidates": [
+      {
+       "finishReason": "STOP",
+       "content": {
+        "parts": [
+         {
+          "text": "Weighing the pages.",
+          "thought": true
+         },
+         {
+          "text": "{\"verdict\": \"formulator\", \"segment\": \"powder_coating\", \"confidence\": 0.95, \"quote\": \"we formulate premium marine coatings for ships\", \"page\": \"https://acme-coatings.example/about\"}"
+         }
+        ]
+       }
+      }
+     ],
+     "usageMetadata": {
+      "promptTokenCount": 900,
+      "candidatesTokenCount": 60,
+      "thoughtsTokenCount": 200
+     },
+     "modelVersion": "gemini-3.8-flash"
+    }
+   },
+   "expect": {
+    "failure": "",
+    "verdict": "unclear",
+    "model_verdict": "formulator",
+    "quote_note": "quote not found on the pages sent"
+   }
+  },
+  {
+   "name": "a cited page that wasn't sent makes it unclear",
+   "input": {
+    "status": 200,
+    "body": {
+     "candidates": [
+      {
+       "finishReason": "STOP",
+       "content": {
+        "parts": [
+         {
+          "text": "Weighing the pages.",
+          "thought": true
+         },
+         {
+          "text": "{\"verdict\": \"formulator\", \"segment\": \"powder_coating\", \"confidence\": 0.95, \"quote\": \"manufacturing industrial powder coatings and liquid paints\", \"page\": \"https://acme-coatings.example/products\"}"
+         }
+        ]
+       }
+      }
+     ],
+     "usageMetadata": {
+      "promptTokenCount": 900,
+      "candidatesTokenCount": 60,
+      "thoughtsTokenCount": 200
+     },
+     "modelVersion": "gemini-3.8-flash"
+    }
+   },
+   "expect": {
+    "failure": "",
+    "verdict": "unclear",
+    "model_verdict": "formulator",
+    "quote_note": "cited page isn't one of the pages sent"
+   }
+  },
+  {
+   "name": "HTTP 503 is a failure, never a verdict",
+   "input": {
+    "status": 503,
+    "body": null
+   },
+   "expect": {
+    "failure": "HTTP 503",
+    "verdict": null,
+    "model_verdict": null
+   }
+  },
+  {
+   "name": "no answer (status 0) is a failure",
+   "input": {
+    "status": 0,
+    "body": null
+   },
+   "expect": {
+    "failure": "HTTP 0",
+    "verdict": null,
+    "model_verdict": null
+   }
+  },
+  {
+   "name": "a reply that isn't an object is a failure",
+   "input": {
+    "status": 200,
+    "body": "Service unavailable"
+   },
+   "expect": {
+    "failure": "reply isn't a JSON object",
+    "verdict": null,
+    "model_verdict": null
+   }
+  },
+  {
+   "name": "a blocked prompt is a failure",
+   "input": {
+    "status": 200,
+    "body": {
+     "promptFeedback": {
+      "blockReason": "SAFETY"
+     },
+     "modelVersion": "gemini-3.8-flash"
+    }
+   },
+   "expect": {
+    "failure": "prompt blocked (SAFETY)",
+    "verdict": null,
+    "model_verdict": null
+   }
+  },
+  {
+   "name": "a reply that doesn't name its model is a failure",
+   "input": {
+    "status": 200,
+    "body": {
+     "candidates": [
+      {
+       "finishReason": "STOP",
+       "content": {
+        "parts": [
+         {
+          "text": "Weighing the pages.",
+          "thought": true
+         },
+         {
+          "text": "{\"verdict\": \"formulator\", \"segment\": \"powder_coating\", \"confidence\": 0.95, \"quote\": \"manufacturing industrial powder coatings and liquid paints\", \"page\": \"https://acme-coatings.example/about\"}"
+         }
+        ]
+       }
+      }
+     ],
+     "usageMetadata": {
+      "promptTokenCount": 900,
+      "candidatesTokenCount": 60,
+      "thoughtsTokenCount": 200
+     }
+    }
+   },
+   "expect": {
+    "failure": "reply doesn't say which model answered",
+    "verdict": null,
+    "model_verdict": null
+   }
+  },
+  {
+   "name": "a reply from another model is a failure",
+   "input": {
+    "status": 200,
+    "body": {
+     "candidates": [
+      {
+       "finishReason": "STOP",
+       "content": {
+        "parts": [
+         {
+          "text": "Weighing the pages.",
+          "thought": true
+         },
+         {
+          "text": "{\"verdict\": \"formulator\", \"segment\": \"powder_coating\", \"confidence\": 0.95, \"quote\": \"manufacturing industrial powder coatings and liquid paints\", \"page\": \"https://acme-coatings.example/about\"}"
+         }
+        ]
+       }
+      }
+     ],
+     "usageMetadata": {
+      "promptTokenCount": 900,
+      "candidatesTokenCount": 60,
+      "thoughtsTokenCount": 200
+     },
+     "modelVersion": "gemini-2.5-flash"
+    }
+   },
+   "expect": {
+    "failure": "reply came from 'gemini-2.5-flash', not the pinned 'gemini-3.8-flash'",
+    "verdict": null,
+    "model_verdict": null
+   }
+  },
+  {
+   "name": "no candidates is a failure",
+   "input": {
+    "status": 200,
+    "body": {
+     "modelVersion": "gemini-3.8-flash",
+     "candidates": []
+    }
+   },
+   "expect": {
+    "failure": "no candidates in the reply",
+    "verdict": null,
+    "model_verdict": null
+   }
+  },
+  {
+   "name": "a reply cut off at the token limit is a failure",
+   "input": {
+    "status": 200,
+    "body": {
+     "candidates": [
+      {
+       "finishReason": "MAX_TOKENS",
+       "content": {
+        "parts": [
+         {
+          "text": "Weighing the pages.",
+          "thought": true
+         },
+         {
+          "text": "{\"verdict\": \"formulator\", \"segment\": \"powder_coating\", \"confidence\": 0.95, \"quote\": \"manufacturing industrial powder coatings and liquid paints\", \"page\": \"https://acme-coatings.example/about\"}"
+         }
+        ]
+       }
+      }
+     ],
+     "usageMetadata": {
+      "promptTokenCount": 900,
+      "candidatesTokenCount": 60,
+      "thoughtsTokenCount": 200
+     },
+     "modelVersion": "gemini-3.8-flash"
+    }
+   },
+   "expect": {
+    "failure": "finish reason MAX_TOKENS",
+    "verdict": null,
+    "model_verdict": null
+   }
+  },
+  {
+   "name": "a reply with only thoughts (no text) is a failure",
+   "input": {
+    "status": 200,
+    "body": {
+     "modelVersion": "gemini-3.8-flash",
+     "candidates": [
+      {
+       "finishReason": "STOP",
+       "content": {
+        "parts": [
+         {
+          "text": "Thinking only.",
+          "thought": true
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   "expect": {
+    "failure": "empty reply",
+    "verdict": null,
+    "model_verdict": null
+   }
+  },
+  {
+   "name": "reply text that isn't JSON is a failure",
+   "input": {
+    "status": 200,
+    "body": {
+     "candidates": [
+      {
+       "finishReason": "STOP",
+       "content": {
+        "parts": [
+         {
+          "text": "Weighing the pages.",
+          "thought": true
+         },
+         {
+          "text": "The company is a formulator."
+         }
+        ]
+       }
+      }
+     ],
+     "usageMetadata": {
+      "promptTokenCount": 900,
+      "candidatesTokenCount": 60,
+      "thoughtsTokenCount": 200
+     },
+     "modelVersion": "gemini-3.8-flash"
+    }
+   },
+   "expect": {
+    "failure": "reply text isn't JSON",
+    "verdict": null,
+    "model_verdict": null
+   }
+  },
+  {
+   "name": "reply text that is a JSON list is a failure",
+   "input": {
+    "status": 200,
+    "body": {
+     "candidates": [
+      {
+       "finishReason": "STOP",
+       "content": {
+        "parts": [
+         {
+          "text": "Weighing the pages.",
+          "thought": true
+         },
+         {
+          "text": "[1, 2]"
+         }
+        ]
+       }
+      }
+     ],
+     "usageMetadata": {
+      "promptTokenCount": 900,
+      "candidatesTokenCount": 60,
+      "thoughtsTokenCount": 200
+     },
+     "modelVersion": "gemini-3.8-flash"
+    }
+   },
+   "expect": {
+    "failure": "reply isn't a JSON object",
+    "verdict": null,
+    "model_verdict": null
+   }
+  },
+  {
+   "name": "an extra field is a failure",
+   "input": {
+    "status": 200,
+    "body": {
+     "candidates": [
+      {
+       "finishReason": "STOP",
+       "content": {
+        "parts": [
+         {
+          "text": "Weighing the pages.",
+          "thought": true
+         },
+         {
+          "text": "{\"verdict\": \"formulator\", \"segment\": \"powder_coating\", \"confidence\": 0.95, \"quote\": \"manufacturing industrial powder coatings and liquid paints\", \"page\": \"https://acme-coatings.example/about\", \"reason\": \"x\"}"
+         }
+        ]
+       }
+      }
+     ],
+     "usageMetadata": {
+      "promptTokenCount": 900,
+      "candidatesTokenCount": 60,
+      "thoughtsTokenCount": 200
+     },
+     "modelVersion": "gemini-3.8-flash"
+    }
+   },
+   "expect": {
+    "failure": "reply fields [\"confidence\",\"page\",\"quote\",\"reason\",\"segment\",\"verdict\"] aren't [\"confidence\",\"page\",\"quote\",\"segment\",\"verdict\"]",
+    "verdict": null,
+    "model_verdict": null
+   }
+  },
+  {
+   "name": "a verdict not on the list is a failure",
+   "input": {
+    "status": 200,
+    "body": {
+     "candidates": [
+      {
+       "finishReason": "STOP",
+       "content": {
+        "parts": [
+         {
+          "text": "Weighing the pages.",
+          "thought": true
+         },
+         {
+          "text": "{\"verdict\": \"manufacturer\", \"segment\": \"powder_coating\", \"confidence\": 0.95, \"quote\": \"manufacturing industrial powder coatings and liquid paints\", \"page\": \"https://acme-coatings.example/about\"}"
+         }
+        ]
+       }
+      }
+     ],
+     "usageMetadata": {
+      "promptTokenCount": 900,
+      "candidatesTokenCount": 60,
+      "thoughtsTokenCount": 200
+     },
+     "modelVersion": "gemini-3.8-flash"
+    }
+   },
+   "expect": {
+    "failure": "verdict \"manufacturer\" not allowed",
+    "verdict": null,
+    "model_verdict": null
+   }
+  },
+  {
+   "name": "a formulator with segment none is a failure",
+   "input": {
+    "status": 200,
+    "body": {
+     "candidates": [
+      {
+       "finishReason": "STOP",
+       "content": {
+        "parts": [
+         {
+          "text": "Weighing the pages.",
+          "thought": true
+         },
+         {
+          "text": "{\"verdict\": \"formulator\", \"segment\": \"none\", \"confidence\": 0.95, \"quote\": \"manufacturing industrial powder coatings and liquid paints\", \"page\": \"https://acme-coatings.example/about\"}"
+         }
+        ]
+       }
+      }
+     ],
+     "usageMetadata": {
+      "promptTokenCount": 900,
+      "candidatesTokenCount": 60,
+      "thoughtsTokenCount": 200
+     },
+     "modelVersion": "gemini-3.8-flash"
+    }
+   },
+   "expect": {
+    "failure": "formulator without a segment from the list (\"none\")",
+    "verdict": null,
+    "model_verdict": null
+   }
+  },
+  {
+   "name": "a segment given for an applicator is a failure",
+   "input": {
+    "status": 200,
+    "body": {
+     "candidates": [
+      {
+       "finishReason": "STOP",
+       "content": {
+        "parts": [
+         {
+          "text": "Weighing the pages.",
+          "thought": true
+         },
+         {
+          "text": "{\"verdict\": \"applicator\", \"segment\": \"wood\", \"confidence\": 0.95, \"quote\": \"manufacturing industrial powder coatings and liquid paints\", \"page\": \"https://acme-coatings.example/about\"}"
+         }
+        ]
+       }
+      }
+     ],
+     "usageMetadata": {
+      "promptTokenCount": 900,
+      "candidatesTokenCount": 60,
+      "thoughtsTokenCount": 200
+     },
+     "modelVersion": "gemini-3.8-flash"
+    }
+   },
+   "expect": {
+    "failure": "segment \"wood\" given for a applicator",
+    "verdict": null,
+    "model_verdict": null
+   }
+  },
+  {
+   "name": "a confidence over 1 is a failure",
+   "input": {
+    "status": 200,
+    "body": {
+     "candidates": [
+      {
+       "finishReason": "STOP",
+       "content": {
+        "parts": [
+         {
+          "text": "Weighing the pages.",
+          "thought": true
+         },
+         {
+          "text": "{\"verdict\": \"formulator\", \"segment\": \"powder_coating\", \"confidence\": 1.5, \"quote\": \"manufacturing industrial powder coatings and liquid paints\", \"page\": \"https://acme-coatings.example/about\"}"
+         }
+        ]
+       }
+      }
+     ],
+     "usageMetadata": {
+      "promptTokenCount": 900,
+      "candidatesTokenCount": 60,
+      "thoughtsTokenCount": 200
+     },
+     "modelVersion": "gemini-3.8-flash"
+    }
+   },
+   "expect": {
+    "failure": "confidence 1.5 isn't a number from 0 to 1",
+    "verdict": null,
+    "model_verdict": null
+   }
+  },
+  {
+   "name": "a confidence written as text is a failure",
+   "input": {
+    "status": 200,
+    "body": {
+     "candidates": [
+      {
+       "finishReason": "STOP",
+       "content": {
+        "parts": [
+         {
+          "text": "Weighing the pages.",
+          "thought": true
+         },
+         {
+          "text": "{\"verdict\": \"formulator\", \"segment\": \"powder_coating\", \"confidence\": \"0.9\", \"quote\": \"manufacturing industrial powder coatings and liquid paints\", \"page\": \"https://acme-coatings.example/about\"}"
+         }
+        ]
+       }
+      }
+     ],
+     "usageMetadata": {
+      "promptTokenCount": 900,
+      "candidatesTokenCount": 60,
+      "thoughtsTokenCount": 200
+     },
+     "modelVersion": "gemini-3.8-flash"
+    }
+   },
+   "expect": {
+    "failure": "confidence \"0.9\" isn't a number from 0 to 1",
+    "verdict": null,
+    "model_verdict": null
+   }
+  },
+  {
+   "name": "a quote that isn't text is a failure",
+   "input": {
+    "status": 200,
+    "body": {
+     "candidates": [
+      {
+       "finishReason": "STOP",
+       "content": {
+        "parts": [
+         {
+          "text": "Weighing the pages.",
+          "thought": true
+         },
+         {
+          "text": "{\"verdict\": \"formulator\", \"segment\": \"powder_coating\", \"confidence\": 0.95, \"quote\": null, \"page\": \"https://acme-coatings.example/about\"}"
+         }
+        ]
+       }
+      }
+     ],
+     "usageMetadata": {
+      "promptTokenCount": 900,
+      "candidatesTokenCount": 60,
+      "thoughtsTokenCount": 200
+     },
+     "modelVersion": "gemini-3.8-flash"
+    }
+   },
+   "expect": {
+    "failure": "quote or page isn't text",
+    "verdict": null,
+    "model_verdict": null
+   }
+  },
+  {
+   "name": "a formulator with no quote is a failure",
+   "input": {
+    "status": 200,
+    "body": {
+     "candidates": [
+      {
+       "finishReason": "STOP",
+       "content": {
+        "parts": [
+         {
+          "text": "Weighing the pages.",
+          "thought": true
+         },
+         {
+          "text": "{\"verdict\": \"formulator\", \"segment\": \"powder_coating\", \"confidence\": 0.95, \"quote\": \"\", \"page\": \"\"}"
+         }
+        ]
+       }
+      }
+     ],
+     "usageMetadata": {
+      "promptTokenCount": 900,
+      "candidatesTokenCount": 60,
+      "thoughtsTokenCount": 200
+     },
+     "modelVersion": "gemini-3.8-flash"
+    }
+   },
+   "expect": {
+    "failure": "a verdict without its quote and page",
+    "verdict": null,
+    "model_verdict": null
+   }
+  }
+ ]
+}

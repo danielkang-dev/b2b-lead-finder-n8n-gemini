@@ -1,0 +1,105 @@
+{
+  "about": "Contact slot cases from docs/CONTRACT.md section 8 (slot rule as changed by Daniel on 12 Oct 2026; owner rule for unknown headcount, P18, Daniel, 20 Oct 2026, into these cases 11 Nov 2026: contract v4 updates the section's text). Checked two ways: tests/check_fixtures.py works the rule out on its own, and tests/title_cases.py runs scripts/slots.py on them. Group maximums are the sample profile's: technical 3, purchasing 2, owner 1 (under 50 employees only). employees null = headcount unknown; known_group = the company is on the profile's known_groups list.",
+  "rule": {
+    "n_is_1": "first technical, else first purchasing, else owner (only under 50 employees, or headcount unknown and not a known group)",
+    "n_2_or_more": [
+      "pass 1: one technical and one purchasing, where found",
+      "pass 2: free slots to technical up to 3 total, then purchasing up to 2 total",
+      "pass 3: owner gets a slot only if one is still free, only under 50 employees, or headcount unknown and not a known group"
+    ],
+    "headcount_unknown": "owner allowed in the last pass unless known_group; owner_size_unknown true when listed (P18, 20 Oct 2026)"
+  },
+  "cases": [
+    {
+      "name": "A: 30 people, plenty of technical and purchasing",
+      "employees": 30,
+      "known_group": false,
+      "found": { "technical": 4, "purchasing": 3, "owner": 1 },
+      "expected": {
+        "1": { "technical": 1, "purchasing": 0, "owner": 0, "empty": 0, "owner_size_unknown": false },
+        "2": { "technical": 1, "purchasing": 1, "owner": 0, "empty": 0, "owner_size_unknown": false },
+        "3": { "technical": 2, "purchasing": 1, "owner": 0, "empty": 0, "owner_size_unknown": false },
+        "4": { "technical": 3, "purchasing": 1, "owner": 0, "empty": 0, "owner_size_unknown": false },
+        "5": { "technical": 3, "purchasing": 2, "owner": 0, "empty": 0, "owner_size_unknown": false }
+      }
+    },
+    {
+      "name": "B: 30 people, one technical, no purchasing",
+      "employees": 30,
+      "known_group": false,
+      "found": { "technical": 1, "purchasing": 0, "owner": 1 },
+      "expected": {
+        "1": { "technical": 1, "purchasing": 0, "owner": 0, "empty": 0, "owner_size_unknown": false },
+        "2": { "technical": 1, "purchasing": 0, "owner": 1, "empty": 0, "owner_size_unknown": false },
+        "3": { "technical": 1, "purchasing": 0, "owner": 1, "empty": 1, "owner_size_unknown": false },
+        "4": { "technical": 1, "purchasing": 0, "owner": 1, "empty": 2, "owner_size_unknown": false },
+        "5": { "technical": 1, "purchasing": 0, "owner": 1, "empty": 3, "owner_size_unknown": false }
+      }
+    },
+    {
+      "name": "C: 200 people, no technical, owner too large to list",
+      "employees": 200,
+      "known_group": false,
+      "found": { "technical": 0, "purchasing": 2, "owner": 1 },
+      "expected": {
+        "1": { "technical": 0, "purchasing": 1, "owner": 0, "empty": 0, "owner_size_unknown": false },
+        "2": { "technical": 0, "purchasing": 2, "owner": 0, "empty": 0, "owner_size_unknown": false },
+        "3": { "technical": 0, "purchasing": 2, "owner": 0, "empty": 1, "owner_size_unknown": false },
+        "4": { "technical": 0, "purchasing": 2, "owner": 0, "empty": 2, "owner_size_unknown": false },
+        "5": { "technical": 0, "purchasing": 2, "owner": 0, "empty": 3, "owner_size_unknown": false }
+      }
+    },
+    {
+      "name": "D: 30 people, owner takes the last free slot at 5",
+      "employees": 30,
+      "known_group": false,
+      "found": { "technical": 2, "purchasing": 3, "owner": 1 },
+      "expected": {
+        "1": { "technical": 1, "purchasing": 0, "owner": 0, "empty": 0, "owner_size_unknown": false },
+        "2": { "technical": 1, "purchasing": 1, "owner": 0, "empty": 0, "owner_size_unknown": false },
+        "3": { "technical": 2, "purchasing": 1, "owner": 0, "empty": 0, "owner_size_unknown": false },
+        "4": { "technical": 2, "purchasing": 2, "owner": 0, "empty": 0, "owner_size_unknown": false },
+        "5": { "technical": 2, "purchasing": 2, "owner": 1, "empty": 0, "owner_size_unknown": false }
+      }
+    },
+    {
+      "name": "E: headcount unknown, not a known group, only an owner found: owner listed, size unknown",
+      "employees": null,
+      "known_group": false,
+      "found": { "technical": 0, "purchasing": 0, "owner": 1 },
+      "expected": {
+        "1": { "technical": 0, "purchasing": 0, "owner": 1, "empty": 0, "owner_size_unknown": true },
+        "2": { "technical": 0, "purchasing": 0, "owner": 1, "empty": 1, "owner_size_unknown": true },
+        "3": { "technical": 0, "purchasing": 0, "owner": 1, "empty": 2, "owner_size_unknown": true },
+        "4": { "technical": 0, "purchasing": 0, "owner": 1, "empty": 3, "owner_size_unknown": true },
+        "5": { "technical": 0, "purchasing": 0, "owner": 1, "empty": 4, "owner_size_unknown": true }
+      }
+    },
+    {
+      "name": "F: headcount unknown, a known group, only an owner found: none",
+      "employees": null,
+      "known_group": true,
+      "found": { "technical": 0, "purchasing": 0, "owner": 1 },
+      "expected": {
+        "1": { "technical": 0, "purchasing": 0, "owner": 0, "empty": 1, "owner_size_unknown": false },
+        "2": { "technical": 0, "purchasing": 0, "owner": 0, "empty": 2, "owner_size_unknown": false },
+        "3": { "technical": 0, "purchasing": 0, "owner": 0, "empty": 3, "owner_size_unknown": false },
+        "4": { "technical": 0, "purchasing": 0, "owner": 0, "empty": 4, "owner_size_unknown": false },
+        "5": { "technical": 0, "purchasing": 0, "owner": 0, "empty": 5, "owner_size_unknown": false }
+      }
+    },
+    {
+      "name": "G: headcount unknown, not a known group, one technical and an owner",
+      "employees": null,
+      "known_group": false,
+      "found": { "technical": 1, "purchasing": 0, "owner": 1 },
+      "expected": {
+        "1": { "technical": 1, "purchasing": 0, "owner": 0, "empty": 0, "owner_size_unknown": false },
+        "2": { "technical": 1, "purchasing": 0, "owner": 1, "empty": 0, "owner_size_unknown": true },
+        "3": { "technical": 1, "purchasing": 0, "owner": 1, "empty": 1, "owner_size_unknown": true },
+        "4": { "technical": 1, "purchasing": 0, "owner": 1, "empty": 2, "owner_size_unknown": true },
+        "5": { "technical": 1, "purchasing": 0, "owner": 1, "empty": 3, "owner_size_unknown": true }
+      }
+    }
+  ]
+}

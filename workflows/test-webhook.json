@@ -1,0 +1,1080 @@
+{
+  "id": "LgTestWebhook001",
+  "name": "Lead gen: test workflow (localhost only)",
+  "nodes": [
+    {
+      "id": "0b6f2a10-0003-4e03-9a03-000000000001",
+      "name": "Test request",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "0b6f2a10-0003-4e03-9a03-0000000000a1",
+      "notes": "POST http://localhost:5690/webhook/lead-gen-test with the search request as the JSON body: a test run (input check and run-log row only, no stage, no spend). Add ?run=real for a real run. Localhost only: never published on a public address without a login (RUNBOOK.md).",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "lead-gen-test",
+        "responseMode": "responseNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "0b6f2a10-0003-4e03-9a03-000000000002",
+      "name": "Wrap request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// The pipeline takes one item: { request: <the body exactly as sent>, test_mode,\n// company_limit }. Any JSON is passed on, even one that isn't an object; the\n// input check judges it.\n// A test run unless the address says ?run=real (open item 21): a saved test case\n// can't start a real run by mistake, and a real run has to ask for one.\n// ?company_limit=N (Phase 2 step 7): only the N nearest companies go on to the\n// paid stages, for a small first run. A whole number is passed as a number;\n// anything else is passed as written, for the input check to refuse.\nconst { body, query } = $input.first().json;\nconst realRun = query != null && query.run === 'real';\nconst limit = query != null && query.company_limit !== undefined ? query.company_limit : null;\nreturn [{ json: { request: body === undefined ? null : body, test_mode: !realRun,\n  company_limit: typeof limit === 'string' && /^[0-9]{1,6}$/.test(limit) ? Number(limit) : limit } }];\n"
+      }
+    },
+    {
+      "id": "0b6f2a10-0003-4e03-9a03-000000000003",
+      "name": "Run main pipeline",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.1,
+      "position": [
+        440,
+        0
+      ],
+      "onError": "continueErrorOutput",
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "value": "LgMainPipeline01",
+          "mode": "id"
+        },
+        "mode": "once",
+        "options": {}
+      }
+    },
+    {
+      "id": "0b6f2a10-0003-4e03-9a03-000000000004",
+      "name": "Reply",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        680,
+        -100
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {
+          "responseCode": "={{ $json.ok ? 200 : 422 }}"
+        }
+      }
+    },
+    {
+      "id": "0b6f2a10-0003-4e03-9a03-000000000005",
+      "name": "Build failed reply",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        680,
+        100
+      ],
+      "parameters": {
+        "jsCode": "// A system failure (docs/CONTRACT.md section 4). The full detail is in error_log:\n// this run ends as failed (next nodes), so its error_log row carries this execution_id.\nconst e = $input.first().json.error;\nconst message = typeof e === 'string' ? e : (e && e.message) || 'unknown error';\nreturn [{ json: { ok: false, status: 'failed', message, execution_id: $execution.id } }];\n"
+      }
+    },
+    {
+      "id": "0b6f2a10-0003-4e03-9a03-000000000006",
+      "name": "Reply: failed",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        900,
+        100
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {
+          "responseCode": 500
+        }
+      }
+    },
+    {
+      "id": "0b6f2a10-0003-4e03-9a03-000000000007",
+      "name": "Stop: pipeline failed",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        1120,
+        100
+      ],
+      "notes": "After the reply is sent, this run still ends as failed, so the error workflow logs it from here too (step 9 shows which workflow n8n reports).",
+      "parameters": {
+        "errorType": "errorMessage",
+        "errorMessage": "={{ 'Main pipeline failed: ' + $json.message }}"
+      }
+    },
+    {
+      "id": "0b6f2a10-0003-4e03-9a03-000000000008",
+      "name": "Unit request",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        400
+      ],
+      "webhookId": "0b6f2a10-0003-4e03-9a03-0000000000a2",
+      "notes": "POST http://localhost:5690/webhook/lead-gen-test-unit with { \"unit\": \"<name>\", \"items\": [ ... ] }: runs one sub-workflow on saved inputs for tests/unit_cases.py. Only units that make no outside call and spend nothing are on its list. Localhost only, like the rest of this workflow.",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "lead-gen-test-unit",
+        "responseMode": "responseNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "0b6f2a10-0003-4e03-9a03-000000000009",
+      "name": "Pick unit",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        400
+      ],
+      "parameters": {
+        "jsCode": "// The unit route (Phase 2 step 5): one sub-workflow, run on saved inputs.\n// Only units that make no outside call and spend nothing are listed, so a unit\n// test can never reach a service or spend. read_site fetches pages, so it may\n// only be sent to the test's own local server on this Mac (host.docker.internal,\n// tests/read_site_cases.py), never to a real site. try_sites (step 7) gets a\n// made-up Brave reply and reads the sites in it: it takes one company per\n// request, and this route always tells it to read only that local server.\n// check_reply and classify (MVP session 1) judge saved Gemini replies: classify\n// only ever gets a saved reply (test_reply), which skips its hold and its call,\n// and no company_id, so it can't spend or save a verdict.\nconst { URL } = require('url');\nconst UNITS = { normalise: 'LgNormalise00001', source_filter: 'LgSourceFilter01', read_site: 'LgReadSite000001',\n                try_sites: 'LgTrySites000001', check_reply: 'LgCheckReply0001', classify: 'LgClassify000001' };\nconst LOCAL_ONLY = { read_site: 'host.docker.internal' };\nconst READ_ONLY_HOST = { try_sites: 'host.docker.internal' };\nconst body = $input.first().json.body;\nconst unit = body !== null && typeof body === 'object' ? body.unit : undefined;\nconst items = body !== null && typeof body === 'object' && Array.isArray(body.items) ? body.items : null;\nconst problems = [];\nif (!Object.prototype.hasOwnProperty.call(UNITS, unit)) {\n  problems.push(`unit must be one of: ${Object.keys(UNITS).join(', ')}`);\n}\nif (!items || items.length === 0 || items.some((x) => x === null || typeof x !== 'object' || Array.isArray(x))) {\n  problems.push('items must be a list of one or more objects');\n}\nconst hostOf = (u) => { try { return new URL(String(u)).hostname; } catch (e) { return ''; } };\nif (LOCAL_ONLY[unit] && items && items.some((x) => x && hostOf(x.url) !== LOCAL_ONLY[unit])) {\n  problems.push(`${unit} may only read addresses on ${LOCAL_ONLY[unit]} (the test's own local server)`);\n}\nif (unit === 'classify' && items && items.some((x) => x && (x.test_reply === undefined || x.test_reply === null\n    || (x.company_id !== undefined && x.company_id !== null)))) {\n  problems.push('classify takes saved replies only (test_reply) and no company_id');\n}\nif ((READ_ONLY_HOST[unit] || unit === 'classify') && items && items.length !== 1) problems.push(`${unit} takes one item per request`);\nconst sent = READ_ONLY_HOST[unit] && items ? items.map((x) => ({ ...x, read_only_host: READ_ONLY_HOST[unit] })) : items;\nreturn [{ json: { ok: problems.length === 0, problems, unit: problems.length ? null : unit,\n                  workflow_id: problems.length ? null : UNITS[unit], items: sent || [] } }];\n"
+      }
+    },
+    {
+      "id": "0b6f2a10-0003-4e03-9a03-00000000000a",
+      "name": "Unit request good?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        440,
+        400
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "0b6f2a10-0003-4e03-9a03-0000000000c1",
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "0b6f2a10-0003-4e03-9a03-00000000000b",
+      "name": "Unit items",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        300
+      ],
+      "parameters": {
+        "jsCode": "// One item per saved input, exactly as sent.\nreturn $input.first().json.items.map((json) => ({ json }));\n"
+      }
+    },
+    {
+      "id": "0b6f2a10-0003-4e03-9a03-00000000000c",
+      "name": "Run unit",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.1,
+      "position": [
+        880,
+        300
+      ],
+      "onError": "continueErrorOutput",
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "value": "={{ $('Pick unit').first().json.workflow_id }}",
+          "mode": "id"
+        },
+        "mode": "once",
+        "options": {}
+      }
+    },
+    {
+      "id": "0b6f2a10-0003-4e03-9a03-00000000000d",
+      "name": "Collect unit reply",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        200
+      ],
+      "parameters": {
+        "jsCode": "// Everything the unit returned, in order.\nreturn [{ json: { ok: true, unit: $('Pick unit').first().json.unit, items: $input.all().map((i) => i.json) } }];\n"
+      }
+    },
+    {
+      "id": "0b6f2a10-0003-4e03-9a03-00000000000e",
+      "name": "Unit reply",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1320,
+        200
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    },
+    {
+      "id": "0b6f2a10-0003-4e03-9a03-00000000000f",
+      "name": "Unit reply: bad request",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        660,
+        500
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { ok: false, problems: $json.problems } }}",
+        "options": {
+          "responseCode": 422
+        }
+      }
+    },
+    {
+      "id": "0b6f2a10-0003-4e03-9a03-000000000010",
+      "name": "Build unit failed reply",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        400
+      ],
+      "parameters": {
+        "jsCode": "// The unit failed: the full detail goes to error_log (the run ends as failed, below).\nconst e = $input.first().json.error;\nconst message = typeof e === 'string' ? e : (e && e.message) || 'unknown error';\nreturn [{ json: { ok: false, status: 'failed', message, execution_id: $execution.id } }];\n"
+      }
+    },
+    {
+      "id": "0b6f2a10-0003-4e03-9a03-000000000011",
+      "name": "Unit reply: failed",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1320,
+        400
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {
+          "responseCode": 500
+        }
+      }
+    },
+    {
+      "id": "0b6f2a10-0003-4e03-9a03-000000000012",
+      "name": "Stop: unit failed",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        1540,
+        400
+      ],
+      "parameters": {
+        "errorType": "errorMessage",
+        "errorMessage": "={{ 'Unit failed: ' + $json.message }}"
+      }
+    },
+    {
+      "id": "0b6f2a10-0003-4e03-9a03-000000000013",
+      "name": "Measure request",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        800
+      ],
+      "webhookId": "0b6f2a10-0003-4e03-9a03-0000000000a3",
+      "notes": "POST http://localhost:5690/webhook/lead-gen-measure-read with { \"items\": [ { \"url\", \"company_name\" } ] } (1 to 10 sites): reads real public sites with the read site sub-workflow and sends back what it read. Free; writes nothing. For measurements only (scripts/compare_page_reader.py); never run by scripts/check.sh. Localhost only.",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "lead-gen-measure-read",
+        "responseMode": "responseNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "0b6f2a10-0003-4e03-9a03-000000000014",
+      "name": "Check measure request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        800
+      ],
+      "parameters": {
+        "jsCode": "// The measure route: 1 to 10 sites, each { url, company_name }, read for real.\nconst body = $input.first().json.body;\nconst items = body !== null && typeof body === 'object' && Array.isArray(body.items) ? body.items : null;\nconst ok = !!items && items.length >= 1 && items.length <= 10\n  && items.every((x) => x !== null && typeof x === 'object' && typeof x.url === 'string');\nreturn [{ json: { ok, problems: ok ? [] : ['items must be a list of 1 to 10 objects, each with a url'], items: items || [] } }];\n"
+      }
+    },
+    {
+      "id": "0b6f2a10-0003-4e03-9a03-000000000015",
+      "name": "Measure request good?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        440,
+        800
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "0b6f2a10-0003-4e03-9a03-0000000000c2",
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "0b6f2a10-0003-4e03-9a03-000000000016",
+      "name": "Measure items",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        700
+      ],
+      "parameters": {
+        "jsCode": "// One item per site, exactly as sent.\nreturn $input.first().json.items.map((json) => ({ json }));\n"
+      }
+    },
+    {
+      "id": "0b6f2a10-0003-4e03-9a03-000000000017",
+      "name": "Read sites (measure)",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.1,
+      "position": [
+        880,
+        700
+      ],
+      "onError": "continueErrorOutput",
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "value": "LgReadSite000001",
+          "mode": "id"
+        },
+        "mode": "each",
+        "options": {}
+      }
+    },
+    {
+      "id": "0b6f2a10-0003-4e03-9a03-000000000018",
+      "name": "Collect measure reply",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        600
+      ],
+      "parameters": {
+        "jsCode": "// Everything read, in order.\nreturn [{ json: { ok: true, items: $input.all().map((i) => i.json) } }];\n"
+      }
+    },
+    {
+      "id": "0b6f2a10-0003-4e03-9a03-000000000019",
+      "name": "Measure reply",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1320,
+        600
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    },
+    {
+      "id": "0b6f2a10-0003-4e03-9a03-000000000030",
+      "name": "Rescore request",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        1200
+      ],
+      "webhookId": "0b6f2a10-0003-4e03-9a03-0000000000a4",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "lead-gen-rescore",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "notes": "POST http://localhost:5690/webhook/lead-gen-rescore?run=real with the body from scripts/rescore_payload.py (MVP session 1): Phase 0's 40 companies through the n8n classifier, nothing saved to them. It calls Gemini, so it refuses to run without ?run=real. Localhost only, like the rest of this workflow."
+    },
+    {
+      "id": "0b6f2a10-0003-4e03-9a03-000000000031",
+      "name": "Check rescore request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        1200
+      ],
+      "parameters": {
+        "jsCode": "// The re-score route (MVP session 1): Phase 0's 40 saved companies through the\n// n8n classifier, no tuning, to re-measure accuracy (scripts/rescore_payload.py\n// builds the body; scripts/rescore_score.py scores the reply). It calls Gemini,\n// so it spends: it runs only when the address says ?run=real, so it's started\n// only by a direct curl, which always asks Daniel first. Its search row is a\n// test row (is_test), a dry run with a US$1 cap. Nothing is saved to companies,\n// classifications or stage_status: each company goes in with no company_id and\n// save false. Body: { profile, companies: [{ ref, name, pages: [{ kind, url, text }] }] }.\nconst { body, query } = $input.first().json;\nconst problems = [];\nif (!query || query.run !== 'real') problems.push('the re-score calls Gemini (it spends): add ?run=real to the address');\nconst isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);\nconst companies = isObject(body) && Array.isArray(body.companies) ? body.companies : null;\nif (!isObject(body) || typeof body.profile !== 'string' || !/^[a-z0-9][a-z0-9_-]{0,62}$/.test(body.profile)) {\n  problems.push('profile must be a profile name');\n}\nif (!companies || companies.length < 1 || companies.length > 60) problems.push('companies must list 1 to 60 companies');\nconst refs = new Set();\nfor (const [i, c] of (companies || []).entries()) {\n  if (!isObject(c) || typeof c.ref !== 'string' || !c.ref || typeof c.name !== 'string' || !c.name.trim()\n      || !Array.isArray(c.pages) || c.pages.length === 0) {\n    problems.push(`companies[${i}] needs ref, name and pages`);\n  } else if (refs.has(c.ref)) problems.push(`companies[${i}]: ref '${c.ref}' is listed twice`);\n  else refs.add(c.ref);\n}\nreturn [{ json: { ok: problems.length === 0, problems, profile: isObject(body) ? body.profile : null,\n  count: companies ? companies.length : 0 } }];\n"
+      }
+    },
+    {
+      "id": "0b6f2a10-0003-4e03-9a03-000000000032",
+      "name": "Rescore request good?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        440,
+        1200
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "0b6f2a10-0003-4e03-9a03-0000000000f2",
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "0b6f2a10-0003-4e03-9a03-000000000033",
+      "name": "Log rescore search",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        660,
+        1100
+      ],
+      "notes": "The re-score's run-log row: a test row (is_test), a dry run, US$1 cap, province ON (the row needs an area; nothing is searched). Its spend is held and costed against it.",
+      "credentials": {
+        "postgres": {
+          "id": "REPLACE_ME",
+          "name": "leadgen_app (leadgen)"
+        }
+      },
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH p AS (SELECT $1::jsonb AS j)\nINSERT INTO searches (request, profile, country, province, segments, spend_cap_usd, max_contacts_per_company,\n                      dry_run, status, n8n_execution_id, is_test)\nSELECT jsonb_build_object('rescore', 'phase0-test-set', 'companies', (p.j ->> 'count')::int),\n       p.j ->> 'profile', 'CA', 'ON', ARRAY['rescore'], 1, 5, true, 'running', p.j ->> 'execution_id', true\n  FROM p\nRETURNING search_id;",
+        "options": {
+          "queryReplacement": "={{ [ { profile: $json.profile, count: $json.count, execution_id: $execution.id } ] }}"
+        }
+      }
+    },
+    {
+      "id": "0b6f2a10-0003-4e03-9a03-000000000034",
+      "name": "Rescore items",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        1100
+      ],
+      "parameters": {
+        "jsCode": "// One classify job per company: no company_id and save false, so nothing reaches\n// the companies' records; each answer comes back with its ref.\nconst searchId = Number($input.first().json.search_id);\nconst { body } = $('Rescore request').first().json;\nreturn body.companies.map((c) => ({ json: { search_id: searchId, company_id: null, company_name: c.name,\n  profile: body.profile, pages: c.pages, save: false, ref: c.ref } }));\n"
+      }
+    },
+    {
+      "id": "0b6f2a10-0003-4e03-9a03-000000000035",
+      "name": "Classify (rescore)",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.1,
+      "position": [
+        1100,
+        1100
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "value": "LgClassify000001",
+          "mode": "id"
+        },
+        "mode": "each",
+        "options": {}
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "0b6f2a10-0003-4e03-9a03-000000000036",
+      "name": "Collect rescore",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        1040
+      ],
+      "parameters": {
+        "jsCode": "// Every answer, in order, and the search's counts for its run-log row.\nconst results = $input.all().map((i) => i.json);\nconst tally = (f) => results.reduce((acc, r) => { const k = f(r); if (k) acc[k] = (acc[k] || 0) + 1; return acc; }, {});\nconst counts = { rescore: { companies: results.length,\n  verdicts: tally((r) => (r.outcome === 'verdict' ? r.verdict : null)),\n  bad_ai_reply: results.filter((r) => r.outcome === 'bad_ai_reply').length,\n  not_classified_no_hold: results.filter((r) => r.outcome === 'no_hold').length,\n  gemini_usd: Number(results.reduce((s, r) => s + (Number(r.cost_usd) || 0), 0).toFixed(6)) } };\nreturn [{ json: { search_id: Number($('Log rescore search').first().json.search_id), counts,\n  results: results.map((r) => ({ ref: r.ref, outcome: r.outcome, verdict: r.verdict, model_verdict: r.model_verdict,\n    segment: r.segment, confidence: r.confidence, quote: r.quote, page: r.page, quote_found: r.quote_found,\n    quote_note: r.quote_note, failure: r.failure, model_version: r.model_version, cost_usd: r.cost_usd, usage: r.usage })) } }];\n"
+      }
+    },
+    {
+      "id": "0b6f2a10-0003-4e03-9a03-000000000037",
+      "name": "Mark rescore completed",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1540,
+        1040
+      ],
+      "notes": "Marks the re-score's run-log row completed, with its counts.",
+      "credentials": {
+        "postgres": {
+          "id": "REPLACE_ME",
+          "name": "leadgen_app (leadgen)"
+        }
+      },
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH p AS (SELECT $1::jsonb AS j)\nUPDATE searches s\n   SET status = 'completed', counts = p.j -> 'counts', finished_at = now()\n  FROM p\n WHERE s.search_id = (p.j ->> 'search_id')::bigint AND s.status = 'running'\nRETURNING s.search_id, s.status;",
+        "options": {
+          "queryReplacement": "={{ [ { search_id: $json.search_id, counts: $json.counts } ] }}"
+        }
+      }
+    },
+    {
+      "id": "0b6f2a10-0003-4e03-9a03-000000000038",
+      "name": "Rescore result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        1040
+      ],
+      "parameters": {
+        "jsCode": "const done = $input.first().json;\nconst c = $('Collect rescore').first().json;\nif (!done || done.status !== 'completed') throw new Error('The re-score run-log row was not marked completed');\nreturn [{ json: { ok: true, search_id: c.search_id, status: 'completed', counts: c.counts, results: c.results } }];\n"
+      }
+    },
+    {
+      "id": "0b6f2a10-0003-4e03-9a03-000000000039",
+      "name": "Rescore reply",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1980,
+        1040
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    },
+    {
+      "id": "0b6f2a10-0003-4e03-9a03-00000000003a",
+      "name": "Rescore reply: bad request",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        660,
+        1300
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { ok: false, problems: $json.problems } }}",
+        "options": {
+          "responseCode": 422
+        }
+      }
+    },
+    {
+      "id": "0b6f2a10-0003-4e03-9a03-00000000003b",
+      "name": "Build rescore failed reply",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        1200
+      ],
+      "parameters": {
+        "jsCode": "// The re-score failed: the full detail goes to error_log, and the error workflow\n// marks its search failed (the run ends as failed, below).\nconst e = $input.first().json.error;\nconst message = typeof e === 'string' ? e : (e && e.message) || 'unknown error';\nreturn [{ json: { ok: false, status: 'failed', message, execution_id: $execution.id } }];\n"
+      }
+    },
+    {
+      "id": "0b6f2a10-0003-4e03-9a03-00000000003c",
+      "name": "Rescore reply: failed",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1540,
+        1200
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {
+          "responseCode": 500
+        }
+      }
+    },
+    {
+      "id": "0b6f2a10-0003-4e03-9a03-00000000003d",
+      "name": "Stop: rescore failed",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        1760,
+        1200
+      ],
+      "notes": "After the reply is sent, this run still ends as failed, so the error workflow logs it and marks the re-score's search failed.",
+      "parameters": {
+        "errorType": "errorMessage",
+        "errorMessage": "={{ 'Re-score failed: ' + $json.message }}"
+      }
+    }
+  ],
+  "connections": {
+    "Test request": {
+      "main": [
+        [
+          {
+            "node": "Wrap request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wrap request": {
+      "main": [
+        [
+          {
+            "node": "Run main pipeline",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run main pipeline": {
+      "main": [
+        [
+          {
+            "node": "Reply",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build failed reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build failed reply": {
+      "main": [
+        [
+          {
+            "node": "Reply: failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reply: failed": {
+      "main": [
+        [
+          {
+            "node": "Stop: pipeline failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Unit request": {
+      "main": [
+        [
+          {
+            "node": "Pick unit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pick unit": {
+      "main": [
+        [
+          {
+            "node": "Unit request good?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Unit request good?": {
+      "main": [
+        [
+          {
+            "node": "Unit items",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Unit reply: bad request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Unit items": {
+      "main": [
+        [
+          {
+            "node": "Run unit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run unit": {
+      "main": [
+        [
+          {
+            "node": "Collect unit reply",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build unit failed reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Collect unit reply": {
+      "main": [
+        [
+          {
+            "node": "Unit reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build unit failed reply": {
+      "main": [
+        [
+          {
+            "node": "Unit reply: failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Unit reply: failed": {
+      "main": [
+        [
+          {
+            "node": "Stop: unit failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Measure request": {
+      "main": [
+        [
+          {
+            "node": "Check measure request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check measure request": {
+      "main": [
+        [
+          {
+            "node": "Measure request good?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Measure request good?": {
+      "main": [
+        [
+          {
+            "node": "Measure items",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Unit reply: bad request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Measure items": {
+      "main": [
+        [
+          {
+            "node": "Read sites (measure)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read sites (measure)": {
+      "main": [
+        [
+          {
+            "node": "Collect measure reply",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build unit failed reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Collect measure reply": {
+      "main": [
+        [
+          {
+            "node": "Measure reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Rescore request": {
+      "main": [
+        [
+          {
+            "node": "Check rescore request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check rescore request": {
+      "main": [
+        [
+          {
+            "node": "Rescore request good?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log rescore search": {
+      "main": [
+        [
+          {
+            "node": "Rescore items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Rescore items": {
+      "main": [
+        [
+          {
+            "node": "Classify (rescore)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Collect rescore": {
+      "main": [
+        [
+          {
+            "node": "Mark rescore completed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark rescore completed": {
+      "main": [
+        [
+          {
+            "node": "Rescore result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Rescore result": {
+      "main": [
+        [
+          {
+            "node": "Rescore reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build rescore failed reply": {
+      "main": [
+        [
+          {
+            "node": "Rescore reply: failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Rescore reply: failed": {
+      "main": [
+        [
+          {
+            "node": "Stop: rescore failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Rescore request good?": {
+      "main": [
+        [
+          {
+            "node": "Log rescore search",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Rescore reply: bad request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Classify (rescore)": {
+      "main": [
+        [
+          {
+            "node": "Collect rescore",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build rescore failed reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "errorWorkflow": "LgErrorWorkflow1",
+    "executionTimeout": 2700
+  },
+  "active": false,
+  "pinData": {},
+  "tags": []
+}

@@ -1,0 +1,27 @@
+# Python packages for this build's helper scripts, each pinned to an exact version (review P24).
+#
+# Phase 0 scripts (scripts/phase0/) run on Homebrew Python 3.13 (3.13.16, installed 14 Oct 2026),
+# not Apple's /usr/bin/python3 (3.9.6, past end of life, older SSL library). Set up once:
+#   /opt/homebrew/bin/python3.13 -m venv .venv && .venv/bin/pip install -r scripts/requirements.txt
+# The Gate S scripts (check_profiles.py, tests/*.py) use only the standard library and still run on python3.
+
+# Phase 0: fetching public web pages and reading their text
+requests==2.32.5
+beautifulsoup4==4.13.4
+
+# Phase 0 step 4: the Canadian Importers Database 2024 files are Excel binary workbooks (.xlsb),
+# which the standard library can't read. Pure Python, no dependencies (15 Oct 2026).
+pyxlsb==1.0.10
+
+# Pulled in by the two Phase 0 packages above, pinned too so a fresh install matches (14 Oct 2026)
+certifi==2026.7.22
+charset-normalizer==3.5.2
+idna==3.20
+soupsieve==3.0.3
+typing-extensions==4.16.0
+urllib3==2.8.0
+
+# MVP session 2 (10 Nov 2026): the .xlsx export (scripts/export_xlsx.py), and its one dependency.
+# The Gate S scripts still use only the standard library; the export and its test need the venv.
+openpyxl==3.1.5
+et-xmlfile==2.0.0

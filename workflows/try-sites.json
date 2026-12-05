@@ -1,0 +1,189 @@
+{
+  "id": "LgTrySites000001",
+  "name": "Lead gen: try sites",
+  "nodes": [
+    {
+      "id": "0b6f2a10-0007-4e07-9a07-000000000001",
+      "name": "Start",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        0
+      ],
+      "notes": "Called with one item: { company_id, company_name, brave_reply } (Phase 2 step 7). Picks up to 3 home pages from the reply and reads them one at a time with the read site sub-workflow, stopping at the first that names the company. Free; writes nothing. Its successful runs aren't saved, so no Brave reply stays in n8n's history.",
+      "parameters": {
+        "inputSource": "passthrough"
+      }
+    },
+    {
+      "id": "0b6f2a10-0007-4e07-9a07-000000000002",
+      "name": "Pick candidates",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Pick candidates (Phase 2 step 7): from one Brave reply, the home pages worth\n// trying, in Brave's order.\n//   - The reply is checked first. It must be an object with its query section;\n//     web.results, when there, must be a list of results with a url. No web\n//     section means no results. Anything else is a failure, never \"no results\".\n//   - Directory, social, government and marketplace sites are skipped (a short\n//     hand list: their pages name the company without being its website).\n//   - So are industry association, trade magazine and ingredient marketplace\n//     sites (a second hand list, checkpoint A, Daniel, 11 Nov 2026: a company's\n//     website was taken from an association's page that lists it).\n//     Anything else is read and judged by the name check.\n//   - One candidate per site (host and port), its home page, not the page Brave\n//     found. At most 3.\n//   - Both lists go on with the candidates: a site that redirects to a listed\n//     host isn't taken as the company's website (code review, 16 Nov 2026).\n//     test_listed (host:port) is read only on a test job (read_only_host set by\n//     the test workflow's unit route), so a saved case can list a local site.\n// Only counts and reasons go on; the reply itself stops here.\nconst { URL } = require('url');\nconst MAX_CANDIDATES = 3;\nconst SKIP = [\n  // social\n  'facebook.com', 'instagram.com', 'linkedin.com', 'twitter.com', 'x.com', 'youtube.com', 'tiktok.com',\n  'pinterest.com', 'pinterest.ca', 'reddit.com', 'threads.net',\n  // directories and company data\n  'yelp.com', 'yelp.ca', 'yellowpages.ca', 'yellowpages.com', 'canada411.ca', '411.ca', 'zoominfo.com', 'dnb.com',\n  'bloomberg.com', 'opencorporates.com', 'crunchbase.com', 'bbb.org', 'manta.com', 'mapquest.com', 'mapquest.ca',\n  'thomasnet.com', 'kompass.com', 'bizapedia.com', 'opengovca.com', 'canadacompanyregistry.com',\n  'companiesofcanada.com', 'cybo.com', 'rocketreach.co', 'signalhire.com', 'apollo.io', 'lusha.com', 'owler.com',\n  'craft.co', 'cbinsights.com', 'pitchbook.com', 'panjiva.com', 'importgenius.com', 'volza.com', 'globalspec.com',\n  // jobs\n  'glassdoor.com', 'glassdoor.ca', 'indeed.com', 'indeed.ca', 'workopolis.com', 'ziprecruiter.com', 'monster.ca',\n  // search, maps, wikis, marketplaces, documents, news wires\n  'google.com', 'google.ca', 'bing.com', 'apple.com', 'wikipedia.org', 'wikidata.org', 'amazon.com', 'amazon.ca',\n  'alibaba.com', 'made-in-china.com', 'ebay.com', 'ebay.ca', 'kijiji.ca', 'issuu.com', 'scribd.com', 'yumpu.com',\n  'newswire.ca', 'prnewswire.com', 'globenewswire.com', 'businesswire.com',\n  // government\n  'canada.ca', 'gc.ca', 'ontario.ca', 'gov.on.ca',\n];\n// Industry associations, trade magazines and ingredient marketplaces (open item 40).\nconst INDUSTRY = [\n  'cpima.ca', 'paint.org', 'napim.org', 'canadianchemistry.ca',\n  'pcimag.com', 'coatingsworld.com', 'inkworldmagazine.com',\n  'specialchem.com', 'ulprospector.com', 'knowde.com',\n];\nconst onList = (host) => SKIP.some((d) => host === d || host.endsWith(`.${d}`));\nconst onIndustryList = (host) => INDUSTRY.some((d) => host === d || host.endsWith(`.${d}`));\n\nconst items = $input.all();\nif (items.length !== 1) throw new Error(`Try sites takes one company at a time, not ${items.length}`);\nconst job = items[0].json;\nif (typeof job.company_name !== 'string' || job.company_name.trim() === '') throw new Error('Try sites needs the company name');\n\nconst reply = job.brave_reply;\nconst bad = (why) => { throw new Error(`Brave reply not usable: ${why}`); };\nconst isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);\nif (!isObject(reply)) bad('not a JSON object');\nif (!isObject(reply.query)) bad('no query section');\nlet results = [];\nif (reply.web !== undefined) {\n  if (!isObject(reply.web) || !Array.isArray(reply.web.results)) bad('web.results is not a list');\n  results = reply.web.results;\n}\nif (results.some((r) => !isObject(r) || typeof r.url !== 'string')) bad('a web result has no url');\n\nconst candidates = [];\nconst skipped = {};\nconst skip = (why) => { skipped[why] = (skipped[why] || 0) + 1; };\nconst seen = new Set();\nfor (const r of results) {\n  let u;\n  try { u = new URL(r.url); } catch (e) { skip('not a web address'); continue; }\n  if (!/^https?:$/.test(u.protocol)) { skip('not an http or https address'); continue; }\n  const host = u.hostname.toLowerCase().replace(/[.]$/, '').replace(/^www[.]/, '');\n  if (onList(host)) { skip('directory, social, government or marketplace site'); continue; }\n  if (onIndustryList(host)) { skip('industry association, trade magazine or ingredient marketplace site'); continue; }\n  const site = `${host}:${u.port}`;\n  if (seen.has(site)) { skip('same site as an earlier result'); continue; }\n  seen.add(site);\n  if (candidates.length >= MAX_CANDIDATES) { skip(`past the first ${MAX_CANDIDATES} sites`); continue; }\n  candidates.push(`${u.protocol}//${u.host}/`);\n}\n\nreturn [{ json: { finder: {\n  company_id: job.company_id ?? null, company_name: job.company_name, read_only_host: job.read_only_host || null,\n  results: results.length, candidates, skipped, next: 0, tried: [],\n  listed: { directory: SKIP, industry: INDUSTRY,\n            test: job.read_only_host && Array.isArray(job.test_listed) ? job.test_listed.map(String) : [] },\n} } }];\n"
+      }
+    },
+    {
+      "id": "0b6f2a10-0007-4e07-9a07-000000000003",
+      "name": "Next candidate",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        0
+      ],
+      "notes": "The loop: runs first after Pick candidates, then again after each read, until a page names the company or the candidates run out.",
+      "parameters": {
+        "jsCode": "// The loop over the candidates, one read at a time (so each read keeps inside\n// its own time limit, and no site is read once one has named the company).\n// The state travels in finder; the reader hands the job back with what it read.\n//   found         the page (home or about) names the company: its site's host is kept,\n//                 unless a redirect took it to a listed host (directory, social,\n//                 government, marketplace, association, magazine): then it's passed\n//                 over and the next candidate is tried (code review, 16 Nov 2026)\n//   none          no candidate, or every one read and none names the company\n//   not_readable  none names the company, and at least one couldn't be read\n// The note says why, in words only: no address from Brave goes into it.\nconst { URL } = require('url');\nconst j = $input.first().json;\nconst f = { ...j.finder, tried: [...j.finder.tried] };\nconst n = f.candidates.length;\n\nfunction done(outcome, domain, note) {\n  const cannot = f.tried.filter((t) => !t.could_read).length;\n  return [{ json: { action: 'done', company_id: f.company_id, outcome, domain, note, summary: {\n    results: f.results, candidates: n, skipped: f.skipped, passed_over: f.tried.length,\n    passed_over_why: f.tried.map((t) => t.why), could_not_read: cannot } } }];\n}\n\nfunction listedAs(u) {\n  const l = f.listed || {};\n  const host = u.hostname.toLowerCase().replace(/[.]$/, '').replace(/^www[.]/, '');\n  const on = (list) => (list || []).some((d) => host === d || host.endsWith(`.${d}`));\n  if (on(l.directory)) return 'directory, social, government or marketplace site';\n  if (on(l.industry)) return 'industry association, trade magazine or ingredient marketplace site';\n  if ((l.test || []).includes(`${u.hostname}:${u.port}`)) return 'listed site (test)';\n  return '';\n}\n\nif (j.read_back === true) {\n  const landed = new URL(j.final_url || j.url);\n  const listed = j.names_company === true ? listedAs(landed) : '';\n  if (j.names_company === true && !listed) {\n    return done('found', landed.hostname.toLowerCase(),\n                `found with Brave (name and city): site ${f.next} of ${n} names the company`);\n  }\n  const couldRead = j.names_company === true || j.names_company === false;\n  f.tried.push({ could_read: couldRead, why: listed ? `redirected to a ${listed}`\n    : couldRead ? \"page doesn't name the company\" : (j.why_not || 'not read') });\n}\n\nwhile (f.next < n) {\n  const url = f.candidates[f.next];\n  f.next += 1;\n  // Set only by the test workflow's unit route: a saved case can never read a real site.\n  if (f.read_only_host && new URL(url).hostname !== f.read_only_host) {\n    f.tried.push({ could_read: false, why: `not read: a test may read only ${f.read_only_host}` });\n    continue;\n  }\n  return [{ json: { action: 'read', url, company_name: f.company_name, finder: f, read_back: true } }];\n}\n\nif (n === 0) {\n  return done('none', null, f.results === 0 ? 'Brave gave no results'\n    : `no Brave result was a site to try (${f.results} results: ${Object.keys(f.skipped).join('; ')})`);\n}\nconst cannot = f.tried.filter((t) => !t.could_read);\nif (cannot.length === 0) return done('none', null, `none of the ${n} sites tried names the company`);\nreturn done('not_readable', null, `none of the ${n} sites tried names the company; ${cannot.length} couldn't be read`\n  + ` (${[...new Set(cannot.map((t) => t.why))].join('; ')})`);\n"
+      }
+    },
+    {
+      "id": "0b6f2a10-0007-4e07-9a07-000000000004",
+      "name": "Read another?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        660,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "0b6f2a10-0007-4e07-9a07-0000000000c1",
+              "leftValue": "={{ $json.action === 'read' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "0b6f2a10-0007-4e07-9a07-000000000005",
+      "name": "Read candidate",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.1,
+      "position": [
+        880,
+        -120
+      ],
+      "notes": "One site per run of the reader (Phase 0 rules: robots.txt, 2 s a host, 30 s, 3 MB, 2 minutes a site). Its answer goes back to Next candidate.",
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "value": "LgReadSite000001",
+          "mode": "id"
+        },
+        "mode": "once",
+        "options": {}
+      }
+    },
+    {
+      "id": "0b6f2a10-0007-4e07-9a07-000000000006",
+      "name": "Try sites result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        120
+      ],
+      "parameters": {
+        "jsCode": "// What the finder found, for the caller: the outcome, the site's host when\n// found, the note and the counts (no addresses from Brave, no page text).\nconst { action, ...result } = $input.first().json;\nreturn [{ json: result }];\n"
+      }
+    }
+  ],
+  "connections": {
+    "Start": {
+      "main": [
+        [
+          {
+            "node": "Pick candidates",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pick candidates": {
+      "main": [
+        [
+          {
+            "node": "Next candidate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Next candidate": {
+      "main": [
+        [
+          {
+            "node": "Read another?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read another?": {
+      "main": [
+        [
+          {
+            "node": "Read candidate",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Try sites result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read candidate": {
+      "main": [
+        [
+          {
+            "node": "Next candidate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "errorWorkflow": "LgErrorWorkflow1",
+    "callerPolicy": "workflowsFromAList",
+    "callerIds": "LgFindWebsite001,LgTestWebhook001",
+    "saveDataSuccessExecution": "none"
+  },
+  "active": false,
+  "pinData": {},
+  "tags": []
+}

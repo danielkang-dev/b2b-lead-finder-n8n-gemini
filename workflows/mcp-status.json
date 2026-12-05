@@ -1,0 +1,97 @@
+{
+  "id": "LgMcpStatus00001",
+  "name": "Lead gen: MCP search_status",
+  "nodes": [
+    {
+      "id": "0b6f2a10-0025-4e25-9a25-000000000001",
+      "name": "Start",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        0
+      ],
+      "notes": "Called by the MCP tool's search_status with one input: search_id (0 or none for the latest 5).",
+      "parameters": {
+        "workflowInputs": {
+          "values": [
+            {
+              "name": "search_id",
+              "type": "number"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "0b6f2a10-0025-4e25-9a25-000000000002",
+      "name": "Read run log",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        220,
+        0
+      ],
+      "notes": "Reads only. One search by id, or the latest 5 (test runs included, marked). A run still 'running' past the 45-minute limit gets a note: the limit should have ended it, so n8n stopped without a final status (open items 9 and 17). tests/mcp_cases.py runs this query on made-up rows.",
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- search_id must be a whole number; anything else is named in the reply, never cast (code review, 16 Nov 2026)\nWITH p AS (SELECT $1::text AS raw,\n                  $1::text <> '' AND $1::text !~ '^[0-9]{1,18}$' AS bad,\n                  CASE WHEN $1::text ~ '^[0-9]{1,18}$' THEN nullif($1::text::bigint, 0) END AS id)\nSELECT coalesce(jsonb_agg(to_jsonb(r) ORDER BY r.search_id DESC), '[]'::jsonb) AS searches,\n       (SELECT id FROM p) AS asked_for, (SELECT bad FROM p) AS bad_id, (SELECT raw FROM p) AS asked_raw\n  FROM (SELECT s.search_id, s.status, s.is_test AS test_run, s.dry_run, s.profile, s.centre, s.radius_km,\n               s.province, s.segments, s.started_at, s.finished_at, s.counts, s.errors, s.failure_summary,\n               s.n8n_execution_id AS execution_id,\n               sp.actual_usd AS spend_actual_usd, sp.open_holds_usd AS spend_open_holds_usd,\n               CASE WHEN s.status = 'running' AND s.started_at < now() - interval '2700 seconds'\n                    THEN 'no final status 45 minutes after it started, though the time limit should have ended it: '\n                         || 'treat it as failed; error_log may hold execution ' || coalesce(s.n8n_execution_id, '(none)')\n               END AS time_limit_note\n          FROM searches s\n          LEFT JOIN search_spend sp ON sp.search_id = s.search_id\n         WHERE NOT (SELECT bad FROM p) AND ((SELECT id FROM p) IS NULL OR s.search_id = (SELECT id FROM p))\n         ORDER BY s.search_id DESC\n         LIMIT 5) r;",
+        "options": {
+          "queryReplacement": "={{ [ String($json.search_id ?? '') ] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "REPLACE_ME",
+          "name": "leadgen_app (leadgen)"
+        }
+      }
+    },
+    {
+      "id": "0b6f2a10-0025-4e25-9a25-000000000003",
+      "name": "Reply",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Final status for one search, or the latest 5 (open item 17: a failure is never missed).\nconst { searches, asked_for, bad_id, asked_raw } = $input.first().json;\nif (bad_id === true) {\n  return [{ json: { ok: false, message: `search_id must be a whole number (0 for the latest 5), not ${asked_raw}.` } }];\n}\nconst list = Array.isArray(searches) ? searches : JSON.parse(searches || '[]');\nif (asked_for && list.length === 0) {\n  return [{ json: { ok: false, message: `There's no search ${asked_for}.` } }];\n}\nreturn [{ json: { ok: true, searches: list } }];\n"
+      }
+    }
+  ],
+  "connections": {
+    "Start": {
+      "main": [
+        [
+          {
+            "node": "Read run log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read run log": {
+      "main": [
+        [
+          {
+            "node": "Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "errorWorkflow": "LgErrorWorkflow1",
+    "callerPolicy": "workflowsFromAList",
+    "callerIds": "LgMcpTool0000001"
+  },
+  "active": false,
+  "pinData": {},
+  "tags": []
+}

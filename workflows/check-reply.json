@@ -1,0 +1,55 @@
+{
+  "id": "LgCheckReply0001",
+  "name": "Lead gen: check AI reply",
+  "nodes": [
+    {
+      "id": "0b6f2a10-0010-4e10-9a10-000000000001",
+      "name": "Start",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "inputSource": "passthrough"
+      },
+      "notes": "Called by the classify sub-workflow once per reply, and by the test workflow's unit route with saved replies (MVP session 1): { status, body, pages, model, segments, carry }. Judges the reply the way Phase 0 did; makes no outside call and writes nothing."
+    },
+    {
+      "id": "0b6f2a10-0010-4e10-9a10-000000000002",
+      "name": "Judge each reply",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Check reply (MVP session 1): Gemini's reply judged the way Phase 0 judged it\n// (scripts/phase0/gemini.py, check_reply and quote_check).\n//   - A reply that isn't usable is a failure, never a verdict: not HTTP 200, a\n//     blocked prompt, no model named or the wrong model, no candidates, a finish\n//     other than STOP, no text, text that isn't JSON, fields other than the five,\n//     a verdict or segment not on the list, a confidence outside 0 to 1, or a\n//     verdict (other than unclear) without its quote and page.\n//   - Quote check: the quote, evened out (lower case, every run of anything that\n//     isn't a letter or digit made one space), must be 5 words or more and on the\n//     page it cites, as sent. Otherwise the verdict becomes unclear; the model's\n//     own verdict is kept beside it.\n// One item per reply: { status, body, pages: [{ url, text }], model, segments }.\n// Makes no outside call and writes nothing.\nconst VERDICTS = ['formulator', 'applicator', 'distributor', 'other', 'unclear'];\nconst NO_SEGMENT = 'none';\nconst FIELDS = ['confidence', 'page', 'quote', 'segment', 'verdict'];\nconst QUOTE_MIN_WORDS = 5;\n\nconst isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);\nconst even = (t) => ` ${String(t).toLowerCase().replace(/[^\\p{L}\\p{N}]+/gu, ' ').trim()} `;\n\nfunction failed(reason, modelVersion) {\n  return { failure: reason, verdict: null, model_verdict: null, segment: null, confidence: null,\n    quote: null, page: null, quote_found: false, quote_note: '', model_version: modelVersion || '' };\n}\n\nfunction quoteCheck(quote, page, pages) {\n  const q = even(quote);\n  if (!quote.trim()) return [false, 'no quote'];\n  if (q.trim().split(' ').length < QUOTE_MIN_WORDS) return [false, `quote under ${QUOTE_MIN_WORDS} words`];\n  const cited = pages.filter((p) => p.url === page.trim()).map((p) => p.text);\n  if (cited.length === 0) return [false, \"cited page isn't one of the pages sent\"];\n  if (cited.some((t) => even(t).includes(q))) return [true, ''];\n  if (pages.some((p) => even(p.text).includes(q))) return [false, 'quote is on another page sent, not the one cited'];\n  return [false, 'quote not found on the pages sent'];\n}\n\nfunction judge(j) {\n  const model = String(j.model || '');\n  const segments = Array.isArray(j.segments) ? j.segments : [];\n  const pages = (Array.isArray(j.pages) ? j.pages : []).filter(isObject)\n    .map((p) => ({ url: String(p.url || ''), text: String(p.text || '') }));\n  if (!model) throw new Error('Check reply: no pinned model given');\n  if (segments.length === 0) throw new Error('Check reply: no segments given');\n\n  if (Number(j.status) !== 200) return failed(`HTTP ${j.status}`);\n  const body = j.body;\n  if (!isObject(body)) return failed(\"reply isn't a JSON object\");\n  const block = isObject(body.promptFeedback) ? body.promptFeedback.blockReason : undefined;\n  if (block) return failed(`prompt blocked (${block})`);\n  const version = typeof body.modelVersion === 'string' ? body.modelVersion : '';\n  if (!version) return failed(\"reply doesn't say which model answered\");\n  if (!version.startsWith(model)) return failed(`reply came from '${version}', not the pinned '${model}'`, version);\n  const candidates = body.candidates;\n  if (!Array.isArray(candidates) || candidates.length === 0 || !isObject(candidates[0])) {\n    return failed('no candidates in the reply', version);\n  }\n  const finish = candidates[0].finishReason;\n  if (finish !== 'STOP') return failed(`finish reason ${finish}`, version);\n  const parts = isObject(candidates[0].content) && Array.isArray(candidates[0].content.parts) ? candidates[0].content.parts : [];\n  const text = parts.filter((p) => isObject(p) && !p.thought).map((p) => (typeof p.text === 'string' ? p.text : '')).join('');\n  if (!text.trim()) return failed('empty reply', version);\n  let reply;\n  try { reply = JSON.parse(text); } catch (e) { return failed(\"reply text isn't JSON\", version); }\n  if (!isObject(reply)) return failed(\"reply isn't a JSON object\", version);\n  const keys = Object.keys(reply).sort();\n  if (keys.join(',') !== FIELDS.join(',')) return failed(`reply fields ${JSON.stringify(keys)} aren't ${JSON.stringify(FIELDS)}`, version);\n  const { verdict, segment, confidence, quote, page } = reply;\n  if (!VERDICTS.includes(verdict)) return failed(`verdict ${JSON.stringify(verdict)} not allowed`, version);\n  if (verdict === 'formulator' && !segments.includes(segment)) {\n    return failed(`formulator without a segment from the list (${JSON.stringify(segment)})`, version);\n  }\n  if (verdict !== 'formulator' && segment !== NO_SEGMENT) return failed(`segment ${JSON.stringify(segment)} given for a ${verdict}`, version);\n  if (typeof confidence !== 'number' || !Number.isFinite(confidence) || confidence < 0 || confidence > 1) {\n    return failed(`confidence ${JSON.stringify(confidence)} isn't a number from 0 to 1`, version);\n  }\n  if (typeof quote !== 'string' || typeof page !== 'string') return failed(\"quote or page isn't text\", version);\n  if (verdict !== 'unclear' && !(quote.trim() && page.trim())) return failed('a verdict without its quote and page', version);\n  const [found, note] = quoteCheck(quote, page, pages);\n  return { failure: '', verdict: found || verdict === 'unclear' ? verdict : 'unclear', model_verdict: verdict,\n    segment: verdict === 'formulator' ? segment : '', confidence, quote, page: page.trim(),\n    quote_found: found, quote_note: note, model_version: version };\n}\n\nreturn $input.all().map((item, i) => ({ json: { ...judge(item.json), carry: item.json.carry === undefined ? null : item.json.carry },\n  pairedItem: i }));\n"
+      }
+    }
+  ],
+  "connections": {
+    "Start": {
+      "main": [
+        [
+          {
+            "node": "Judge each reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "errorWorkflow": "LgErrorWorkflow1",
+    "callerPolicy": "workflowsFromAList",
+    "callerIds": "LgClassify000001,LgTestWebhook001"
+  },
+  "active": false,
+  "pinData": {},
+  "tags": []
+}

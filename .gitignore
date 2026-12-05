@@ -1,0 +1,17 @@
+.env
+.env.*
+*.key
+*.pem
+.DS_Store
+node_modules/
+!.env.example
+
+# Raw downloads, contact data and database dumps stay out of git (review M4)
+data/
+
+# Python
+.venv/
+__pycache__/
+
+# Personal Claude Code settings
+.claude/settings.local.json

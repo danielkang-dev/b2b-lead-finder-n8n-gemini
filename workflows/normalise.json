@@ -1,0 +1,55 @@
+{
+  "id": "LgNormalise00001",
+  "name": "Lead gen: normalise",
+  "nodes": [
+    {
+      "id": "0b6f2a10-0004-4e04-9a04-000000000001",
+      "name": "Start",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        0
+      ],
+      "notes": "Called with any number of items. Each may hold domain, email, phone, phone_ext, postal_code, province and country; other fields pass through unchanged (STATUS.md open item 19).",
+      "parameters": {
+        "inputSource": "passthrough"
+      }
+    },
+    {
+      "id": "0b6f2a10-0004-4e04-9a04-000000000002",
+      "name": "Normalise",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Normalise (STATUS.md open item 19): each value in the one form the database\n// accepts, so a good value is never set aside for how a source wrote it. Every\n// company and contact save goes through here first. A value that can't be read\n// is left blank, never guessed, and listed in normalise_problems with its field\n// and the reason (not the value: it can be personal data).\n//   domain       lowercase; no scheme, www., path, port or end dot: acme-coatings.ca\n//   email        lowercase; mailto: and <> taken off: pat.lee@acme-coatings.ca\n//   phone        E.164 (+14165550100); an extension goes to phone_ext\n//   phone_ext    digits only, 1 to 6\n//   postal_code  A1A 1A1\n//   province     two-letter code: ON\n//   country      two-letter code: CA\n// Fields an item doesn't have are left out; every other field passes through.\n\n// The database's web_domain rule (db/migrations/0001_initial.sql), less its www. check.\nconst HOST = /^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?[.])+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$/;\nconst PROVINCES = {\n  AB: ['alberta'], BC: ['british columbia', 'colombie britannique'], MB: ['manitoba'],\n  NB: ['new brunswick', 'nouveau brunswick'],\n  NL: ['newfoundland and labrador', 'newfoundland', 'terre neuve et labrador'],\n  NS: ['nova scotia', 'nouvelle ecosse'], NT: ['northwest territories', 'territoires du nord ouest'],\n  NU: ['nunavut'], ON: ['ontario', 'ont'], PE: ['prince edward island', 'ile du prince edouard', 'pei'],\n  QC: ['quebec', 'pq'], SK: ['saskatchewan', 'sask'], YT: ['yukon'],\n};\nconst COUNTRIES = { CA: ['canada', 'can'], US: ['united states', 'united states of america', 'usa'] };\n\nconst blank = (v) => v === undefined || v === null || String(v).trim() === '';\n// Lower case, accents off, each run of anything but letters and digits one space.\nconst words = (v) => String(v).normalize('NFD').replace(/[\\u0300-\\u036f]/g, '').toLowerCase()\n  .replace(/[^a-z0-9]+/g, ' ').trim();\n// An accented host in its xn-- form, the form domains are stored in ('' if it can't be).\nconst { domainToASCII } = require('url');\nconst ascii = (host) => (/[^\\x00-\\x7f]/.test(host) ? domainToASCII(host) : host);\n\nfunction domain(raw) {\n  let s = String(raw).trim().toLowerCase();\n  const scheme = s.match(/^([a-z][a-z0-9+.-]*):[/][/]/);\n  if (scheme && !['http', 'https'].includes(scheme[1])) return [null, 'not a web address'];\n  if (scheme) s = s.slice(scheme[0].length);\n  else if (/^[a-z][a-z0-9+.-]*:(?![0-9])/.test(s)) return [null, 'not a web address'];  // mailto:, tel:\n  s = s.replace(/^[/][/]/, '').split(/[/?#]/)[0];  // the path, query and fragment go\n  s = s.slice(s.lastIndexOf('@') + 1).replace(/:[0-9]*$/, '').replace(/[.]+$/, '');  // login, port, end dot\n  try { s = ascii(s); } catch (e) { return [null, 'not a domain']; }\n  while (s.startsWith('www.')) s = s.slice(4);\n  return s.length <= 253 && HOST.test(s) ? [s, null] : [null, 'not a domain'];\n}\n\nfunction email(raw) {\n  let s = String(raw).trim().replace(/^mailto:/i, '').replace(/^<(.*)>$/, '$1').split('?')[0].trim().toLowerCase();\n  const at = s.lastIndexOf('@');\n  if (at < 1) return [null, 'not an email address'];\n  const local = s.slice(0, at);\n  let host;\n  try { host = ascii(s.slice(at + 1)); } catch (e) { return [null, 'not an email address']; }\n  s = `${local}@${host}`;\n  return s.length <= 254 && !/[@\\s]/.test(local) && HOST.test(host) ? [s, null] : [null, 'not an email address'];\n}\n\nfunction phone(raw) {\n  let s = String(raw).trim().replace(/^tel:/i, '');\n  let ext = null;\n  // An extension at the end: ;ext=12 (a tel: link), or a comma, extension, ext, x or # and digits.\n  const m = s.match(/^(.*?)(?:;ext=|\\s*(?:,|extension|ext[.]?|x|#)\\s*)([0-9]{1,6})\\s*$/i);\n  if (m) { s = m[1]; ext = m[2]; }\n  s = s.split(';')[0];  // other parts of a tel: link\n  if (/[a-z]/i.test(s)) return [null, null, 'has letters, not a phone number'];\n  const plus = s.trim().startsWith('+');\n  let d = s.replace(/[^0-9]/g, '');\n  if (!plus && d.startsWith('011')) d = d.slice(3);  // dialled abroad from North America\n  else if (!plus && d.length === 10) d = `1${d}`;  // North American, without the leading 1\n  else if (!plus && !(d.length === 11 && d.startsWith('1'))) return [null, null, 'not a phone number'];\n  if (d.startsWith('1')) {\n    // North American: 1, an area code and an exchange that don't start with 0 or 1, then 4 digits.\n    return /^1[2-9][0-9]{2}[2-9][0-9]{6}$/.test(d) ? [`+${d}`, ext, null]\n      : [null, null, 'not a North American phone number'];\n  }\n  return /^[2-9][0-9]{7,14}$/.test(d) ? [`+${d}`, ext, null] : [null, null, 'not a phone number'];\n}\n\nfunction extension(raw) {\n  const s = String(raw).trim().replace(/^(?:extension|ext[.]?|x|#)\\s*/i, '');\n  return /^[0-9]{1,6}$/.test(s) ? [s, null] : [null, 'not a phone extension'];\n}\n\nfunction postal(raw) {\n  const s = String(raw).toUpperCase().replace(/[\\s-]+/g, '');\n  return /^[A-Z][0-9][A-Z][0-9][A-Z][0-9]$/.test(s) ? [`${s.slice(0, 3)} ${s.slice(3)}`, null]\n    : [null, 'not a Canadian postal code'];\n}\n\n// A two-letter code, from a code or a name we know: Ontario, Ont. and on all give ON.\nfunction code(raw, names) {\n  const w = words(raw);\n  for (const [c, list] of Object.entries(names)) if (list.includes(w)) return [c, null];\n  return /^[a-z]{2}$/.test(w) ? [w.toUpperCase(), null] : [null, 'not a two-letter code or a name we know'];\n}\n\nconst FIELDS = {\n  domain, email, postal_code: postal,\n  province: (v) => code(v, PROVINCES), country: (v) => code(v, COUNTRIES),\n};\n\nreturn $input.all().map((item, i) => {\n  const out = { ...item.json };\n  const problems = [];\n  for (const [field, fn] of Object.entries(FIELDS)) {\n    if (!(field in out)) continue;\n    const [value, problem] = blank(out[field]) ? [null, null] : fn(out[field]);\n    out[field] = value;\n    if (problem) problems.push({ field, problem });\n  }\n  if ('phone' in out || 'phone_ext' in out) {\n    let [number, ext, problem] = blank(out.phone) ? [null, null, null] : phone(out.phone);\n    if (problem) problems.push({ field: 'phone', problem });\n    if (!blank(out.phone_ext)) {\n      const [given, extProblem] = extension(out.phone_ext);\n      if (extProblem) problems.push({ field: 'phone_ext', problem: extProblem });\n      ext = given;\n    }\n    out.phone = number;\n    out.phone_ext = number ? ext : null;  // an extension means nothing without its number\n  }\n  out.normalise_problems = problems;\n  return { json: out, pairedItem: i };\n});\n"
+      }
+    }
+  ],
+  "connections": {
+    "Start": {
+      "main": [
+        [
+          {
+            "node": "Normalise",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "errorWorkflow": "LgErrorWorkflow1",
+    "callerPolicy": "workflowsFromAList",
+    "callerIds": "LgMainPipeline01,LgTestWebhook001,LgFindWebsite001"
+  },
+  "active": false,
+  "pinData": {},
+  "tags": []
+}

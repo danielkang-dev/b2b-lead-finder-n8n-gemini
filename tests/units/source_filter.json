@@ -1,0 +1,71 @@
+{
+  "unit": "source_filter",
+  "about": "Saved cases for the source filter sub-workflow (Phase 2 step 6). Made-up rows only. Each case's input is base_input with the case's own keys on top. expect compares only the keys it names (lists element by element). Toronto's centre is the centres table's CGNDB point; t1 is NPRI facility 2298's point, 3.8 km out in Phase 0's own count; t2 sits at Mississauga's centre (about 28.7 km); t3 in Hamilton (about 68 km).",
+  "base_input": {
+    "area": { "centre": "Toronto, ON", "latitude": "43.741700", "longitude": "-79.373300", "radius_km": 30 },
+    "industry_codes": ["325510", "325910", "325130"],
+    "rows": [
+      { "source": "npri", "source_record_id": "9101", "name": "Near Coatings (made up)", "province": "ON",
+        "latitude": "43.713100", "longitude": "-79.348300", "industry_code": "325510" },
+      { "source": "odb", "source_record_id": "x2", "name": "Mississauga Inks (made up)", "province": "ON",
+        "latitude": "43.585660", "longitude": "-79.657110", "industry_code": "325910" },
+      { "source": "npri", "source_record_id": "9103", "name": "Hamilton Paint (made up)", "province": "ON",
+        "latitude": "43.250000", "longitude": "-79.870000", "industry_code": "325510" },
+      { "source": "npri", "source_record_id": "9104", "name": "Near Adhesives (made up)", "province": "ON",
+        "latitude": "43.720000", "longitude": "-79.350000", "industry_code": "325520" },
+      { "source": "odb", "source_record_id": "x5", "name": "No Point Pigments (made up)", "province": "ON",
+        "latitude": "", "longitude": "", "industry_code": "325130" },
+      { "source": "odb", "source_record_id": "x6", "name": "Nearest Pigments (made up)", "province": "ON",
+        "latitude": "43.750000", "longitude": "-79.400000", "industry_code": "325130" },
+      { "source": "npri", "source_record_id": "9107", "name": "Peinture Québec (made up)", "province": "QC",
+        "latitude": "45.500000", "longitude": "-73.570000", "industry_code": "325510" }
+    ]
+  },
+  "cases": [
+    { "name": "30 km round Toronto, all three codes: nearest first; each row left out is counted once",
+      "input": {},
+      "expect": {
+        "picked": [ { "source_record_id": "x6" },
+                    { "source_record_id": "9101", "distance_km": 3.8, "name": "Near Coatings (made up)" },
+                    { "source_record_id": "x2" } ],
+        "counts": { "rows": 7, "picked": 3, "other_industry": 1, "no_map_point": 1, "outside_area": 2 } } },
+    { "name": "inks only: the other codes are left out before distance is looked at",
+      "input": { "industry_codes": ["325910"] },
+      "expect": {
+        "picked": [ { "source_record_id": "x2" } ],
+        "counts": { "rows": 7, "picked": 1, "other_industry": 6, "no_map_point": 0, "outside_area": 0 } } },
+    { "name": "100 km round Toronto takes in Hamilton (about 68 km)",
+      "input": { "area": { "centre": "Toronto, ON", "latitude": "43.741700", "longitude": "-79.373300", "radius_km": 100 } },
+      "expect": {
+        "picked": [ { "source_record_id": "x6" }, { "source_record_id": "9101" }, { "source_record_id": "x2" },
+                    { "source_record_id": "9103" } ],
+        "counts": { "rows": 7, "picked": 4, "other_industry": 1, "no_map_point": 1, "outside_area": 1 } } },
+    { "name": "a whole-province search: every Ontario row in the codes, map point or not, no distance",
+      "input": { "area": { "centre": null, "province": "ON" } },
+      "expect": {
+        "picked": [ { "source_record_id": "9101", "distance_km": null }, { "source_record_id": "9103" },
+                    { "source_record_id": "x2" }, { "source_record_id": "x5" }, { "source_record_id": "x6" } ],
+        "counts": { "rows": 7, "picked": 5, "other_industry": 1, "no_map_point": 0, "outside_area": 1 } } },
+    { "name": "a call-list row with no industry code is in scope for any segment, with domain and named_contact kept; a blank code from another source isn't",
+      "input": { "industry_codes": ["325910"],
+        "rows": [
+          { "source": "call_list", "source_record_id": "listed coatings made up", "name": "Listed Coatings (made up)",
+            "province": "ON", "latitude": "43.741700", "longitude": "-79.373300", "industry_code": "",
+            "domain": "listed-made-up.example", "named_contact": "no" },
+          { "source": "odb", "source_record_id": "x8", "name": "Blank Code Paint (made up)", "province": "ON",
+            "latitude": "43.750000", "longitude": "-79.400000", "industry_code": "" },
+          { "source": "call_list", "source_record_id": "coded adhesives made up", "name": "Coded Adhesives (made up)",
+            "province": "ON", "latitude": "43.720000", "longitude": "-79.350000", "industry_code": "325520" } ] },
+      "expect": {
+        "picked": [ { "source_record_id": "listed coatings made up", "distance_km": 0, "domain": "listed-made-up.example",
+                      "named_contact": "no" } ],
+        "counts": { "rows": 3, "picked": 1, "other_industry": 2, "no_map_point": 0, "outside_area": 0 } } },
+    { "name": "a call-list row outside the area is still left out by distance",
+      "input": { "rows": [
+          { "source": "call_list", "source_record_id": "far paint made up", "name": "Far Paint (made up)",
+            "province": "ON", "latitude": "43.250000", "longitude": "-79.870000", "industry_code": "" } ] },
+      "expect": {
+        "picked": [],
+        "counts": { "rows": 1, "picked": 0, "other_industry": 0, "no_map_point": 0, "outside_area": 1 } } }
+  ]
+}

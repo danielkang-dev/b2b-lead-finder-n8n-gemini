@@ -1,0 +1,1491 @@
+{
+  "id": "LgMainPipeline01",
+  "name": "Lead gen: main pipeline",
+  "nodes": [
+    {
+      "id": "0b6f2a10-0002-4e02-9a02-000000000001",
+      "name": "Start",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        0
+      ],
+      "notes": "Called by a front end (test workflow now; form and MCP tool later) with one item: { \"request\": <the search request, exactly as sent>, \"test_mode\": true or false, \"company_limit\": a whole number or null }. test_mode and company_limit are the front end's, beside the request; only true makes a test run (open item 21); company_limit sends only the nearest N companies to the paid stages (Phase 2 step 7).",
+      "parameters": {
+        "inputSource": "passthrough"
+      }
+    },
+    {
+      "id": "0b6f2a10-0002-4e02-9a02-000000000002",
+      "name": "Read settings and centres",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        220,
+        0
+      ],
+      "alwaysOutputData": true,
+      "notes": "Always outputs an item, so a missing settings row stops the run loudly at the input check ('The settings row is missing or incomplete') instead of ending it silently.",
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT st.max_spend_per_search_usd::text AS max_spend_per_search_usd,\n       st.dry_run_cap_usd::text          AS dry_run_cap_usd,\n       st.allowed_countries,\n       st.allowed_provinces,\n       (SELECT array_agg(c.name ORDER BY c.list_order) FROM centres c) AS centres\n  FROM settings st;",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "REPLACE_ME",
+          "name": "leadgen_app (leadgen)"
+        }
+      }
+    },
+    {
+      "id": "0b6f2a10-0002-4e02-9a02-000000000003",
+      "name": "Read profiles",
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1,
+      "position": [
+        440,
+        0
+      ],
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "notes": "Every profile in the read-only profiles mount. A broken profile file fails the run loudly (the step 9 forced-failure test).",
+      "parameters": {
+        "fileSelector": "/data/profiles/*.json",
+        "options": {}
+      }
+    },
+    {
+      "id": "0b6f2a10-0002-4e02-9a02-000000000004",
+      "name": "Parse profiles",
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1,
+      "position": [
+        660,
+        0
+      ],
+      "parameters": {
+        "operation": "fromJson",
+        "options": {}
+      }
+    },
+    {
+      "id": "0b6f2a10-0002-4e02-9a02-000000000005",
+      "name": "Input check",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        0
+      ],
+      "notes": "docs/CONTRACT.md section 3. Every rule, all problems at once. Limits and lists come from the settings and centres tables at run time.",
+      "parameters": {
+        "jsCode": "// Input check (docs/CONTRACT.md section 3): checks every rule and reports all\n// problems at once. Limits and lists come from the settings and centres tables.\nconst start = $('Start').first().json;\nconst request = Object.prototype.hasOwnProperty.call(start, 'request') ? start.request : null;\n// Test run or real run: set by the front end beside the request, never inside it,\n// so a request can't choose it (open item 21). Only true counts as a test run.\nconst testMode = start.test_mode === true;\n// Company limit (Phase 2 step 7): also the front end's, beside the request. Only\n// the nearest N companies go on to the paid stages; none given means all.\nconst companyLimit = start.company_limit === undefined || start.company_limit === null ? null : start.company_limit;\n\n// A NUL character can't be stored (Postgres refuses it in text and jsonb), so a\n// request holding one is refused, and its stored copy and the messages show each\n// NUL as the six characters backslash u 0 0 0 0 (open item 24).\nconst NUL = '\\u0000';\nconst hasNul = (v) => (typeof v === 'string' ? v.includes(NUL)\n  : Array.isArray(v) ? v.some(hasNul)\n  : v !== null && typeof v === 'object' ? Object.entries(v).some(([k, x]) => k.includes(NUL) || hasNul(x))\n  : false);\nconst showNul = (v) => (typeof v === 'string' ? v.split(NUL).join('\\\\u0000')\n  : Array.isArray(v) ? v.map(showNul)\n  : v !== null && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [showNul(k), showNul(x)]))\n  : v);\n\nconst s =$('Read settings and centres').first().json;\nif (!s || s.max_spend_per_search_usd == null || s.dry_run_cap_usd == null) {\n  throw new Error('The settings row is missing or incomplete');\n}\nconst maxSpend = Number(s.max_spend_per_search_usd);\nconst dryRunCap = Number(s.dry_run_cap_usd);\nconst allowedCountries = s.allowed_countries || [];\nconst allowedProvinces = s.allowed_provinces || [];\nconst centres = s.centres || [];\n\n// Every profile file in profiles/ (read-only mount), by its profile_id.\nconst profiles = new Map();\nfor (const item of $input.all()) {\n  const p = item.json.data;\n  if (!p || typeof p !== 'object' || typeof p.profile_id !== 'string' || !Array.isArray(p.request_segments)) {\n    throw new Error('A profile file in profiles/ has no profile_id or request_segments');\n  }\n  if (profiles.has(p.profile_id)) throw new Error(`Two profile files use the id '${p.profile_id}'`);\n  profiles.set(p.profile_id, p);\n}\n\nconst FIELDS = ['profile', 'country', 'centre', 'radius_km', 'province', 'segments',\n                'spend_cap_usd', 'max_contacts_per_company', 'dry_run'];\nconst errors = [];\nconst add = (field, message) => errors.push({ field, message });\nconst show = (v) => (typeof v === 'string' ? v : JSON.stringify(v));\nconst money = (n) => String(Number(n));\n\nlet checked = null;\nif (request === null || typeof request !== 'object' || Array.isArray(request)) {\n  add(null, 'The request must be a JSON object.');\n} else {\n  const r = request;\n  const has = (k) => Object.prototype.hasOwnProperty.call(r, k) && r[k] !== null;\n\n  for (const k of Object.keys(r)) {\n    if (!FIELDS.includes(k)) add(k, `Unknown field '${k}'. Allowed fields: ${FIELDS.join(', ')}.`);\n  }\n  for (const k of ['profile', 'segments', 'spend_cap_usd']) {\n    if (!has(k)) add(k, `Missing required field '${k}'.`);\n  }\n\n  let profile = null;\n  if (has('profile')) {\n    if (typeof r.profile === 'string' && profiles.has(r.profile)) profile = profiles.get(r.profile);\n    else add('profile', `Profile '${show(r.profile)}' doesn't exist.`);\n  }\n\n  const country = has('country') ? r.country : 'CA';\n  if (!allowedCountries.includes(country)) add('country', `Country must be one of: ${allowedCountries.join(', ')}.`);\n\n  const hasCentre = has('centre');\n  const hasProvince = has('province');\n  if (hasCentre && hasProvince) add('centre', 'Give either centre (with radius_km) or province, not both.');\n  if (!hasCentre && !hasProvince) add('centre', 'Give either centre (with radius_km) or province.');\n  if (hasCentre && !centres.includes(r.centre)) {\n    add('centre', `Centre '${show(r.centre)}' isn't on the list. Choose one of: ${centres.join('; ')}.`);\n  }\n  if (hasCentre && !(Number.isInteger(r.radius_km) && r.radius_km >= 1 && r.radius_km <= 500)) {\n    add('radius_km', 'radius_km must be a whole number from 1 to 500.');\n  }\n  if (!hasCentre && hasProvince && has('radius_km')) {\n    add('radius_km', 'radius_km is only used with centre. Leave it out when you give province.');\n  }\n  if (hasProvince && !allowedProvinces.includes(r.province)) {\n    add('province', `Province must be one of: ${allowedProvinces.join(', ')}.`);\n  }\n\n  if (has('segments')) {\n    if (!Array.isArray(r.segments) || r.segments.length === 0) {\n      add('segments', 'segments must list at least one segment.');\n    } else {\n      const seen = new Set();\n      const repeated = new Set();\n      for (const id of r.segments) {\n        if (seen.has(id)) repeated.add(id);\n        seen.add(id);\n      }\n      if (profile) {\n        const ids = profile.request_segments.map((x) => x.id);\n        for (const id of seen) {\n          if (!ids.includes(id)) add('segments', `Segment '${show(id)}' isn't in the '${r.profile}' profile. Choose from: ${ids.join(', ')}.`);\n        }\n      }\n      for (const id of repeated) add('segments', `segments lists '${show(id)}' more than once.`);\n    }\n  }\n\n  if (has('spend_cap_usd')) {\n    const v = r.spend_cap_usd;\n    if (!(typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= maxSpend)) {\n      add('spend_cap_usd', `spend_cap_usd must be a number from 0 to ${money(maxSpend)}.`);\n    }\n  }\n  if (has('max_contacts_per_company')) {\n    const v = r.max_contacts_per_company;\n    if (!(Number.isInteger(v) && v >= 1 && v <= 5)) {\n      add('max_contacts_per_company', 'max_contacts_per_company must be a whole number from 1 to 5.');\n    }\n  }\n  if (has('dry_run') && typeof r.dry_run !== 'boolean') add('dry_run', 'dry_run must be true or false.');\n\n  if (errors.length === 0) {\n    checked = {\n      profile: r.profile,\n      country,\n      centre: hasCentre ? r.centre : null,\n      radius_km: hasCentre ? r.radius_km : null,\n      province: hasCentre ? null : r.province,\n      segments: r.segments,\n      spend_cap_usd: r.spend_cap_usd,\n      max_contacts_per_company: has('max_contacts_per_company') ? r.max_contacts_per_company : 5,\n      dry_run: has('dry_run') ? r.dry_run : false,\n    };\n  }\n}\n\nif (companyLimit !== null && !(Number.isInteger(companyLimit) && companyLimit >= 1)) {\n  add('company_limit', 'company_limit must be a whole number of 1 or more.');\n}\nif (hasNul(request)) add(null, \"The request contains a NUL character (\\\\u0000), which isn't allowed.\");\n\nconst valid = errors.length === 0;\nconst effectiveCap = valid\n  ? Math.min(checked.spend_cap_usd, maxSpend, checked.dry_run ? dryRunCap : Infinity)\n  : null;\n\nreturn [{\n  json: {\n    valid,\n    errors: showNul(errors),\n    effective_spend_cap_usd: effectiveCap,\n    test_mode: testMode,\n    company_limit: companyLimit,\n    // The run-log row, passed to Postgres as one JSON parameter.\n    search_row: { ...(checked || {}), request: showNul(request), errors: valid ? null : showNul(errors),\n                  is_test: testMode, execution_id: $execution.id },\n  },\n}];\n"
+      }
+    },
+    {
+      "id": "0b6f2a10-0002-4e02-9a02-000000000006",
+      "name": "Request valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1100,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "0b6f2a10-0002-4e02-9a02-0000000000c1",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "0b6f2a10-0002-4e02-9a02-000000000007",
+      "name": "Log accepted search",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1320,
+        -120
+      ],
+      "notes": "The run-log row, status running, with the checked fields, the test marker and this execution's id (the error workflow finds the row by it).",
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH p AS (SELECT $1::jsonb AS j)\nINSERT INTO searches (request, profile, country, centre, radius_km, province, segments,\n                      spend_cap_usd, max_contacts_per_company, dry_run, status, n8n_execution_id, is_test)\nSELECT j->'request',\n       j->>'profile',\n       j->>'country',\n       j->>'centre',\n       (j->>'radius_km')::integer,\n       j->>'province',\n       ARRAY(SELECT jsonb_array_elements_text(j->'segments')),\n       (j->>'spend_cap_usd')::numeric,\n       (j->>'max_contacts_per_company')::smallint,\n       (j->>'dry_run')::boolean,\n       'running',\n       j->>'execution_id',\n       (j->>'is_test')::boolean\n  FROM p\nRETURNING search_id, dry_run, is_test;",
+        "options": {
+          "queryReplacement": "={{ [ $json.search_row ] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "REPLACE_ME",
+          "name": "leadgen_app (leadgen)"
+        }
+      }
+    },
+    {
+      "id": "0b6f2a10-0002-4e02-9a02-000000000008",
+      "name": "Read centre point",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1540,
+        -120
+      ],
+      "alwaysOutputData": true,
+      "notes": "Stage 1, discover (Phase 2 step 6). The centre's map point; a province search has no centre, so no row (an empty item goes on).",
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH p AS (SELECT $1::jsonb AS j)\nSELECT c.latitude::text AS latitude, c.longitude::text AS longitude\n  FROM centres c, p\n WHERE c.name = p.j ->> 'centre';",
+        "options": {
+          "queryReplacement": "={{ [ { centre: $('Input check').first().json.search_row.centre } ] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "REPLACE_ME",
+          "name": "leadgen_app (leadgen)"
+        }
+      }
+    },
+    {
+      "id": "0b6f2a10-0002-4e02-9a02-000000000011",
+      "name": "Read source files",
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1,
+      "position": [
+        1760,
+        -120
+      ],
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "notes": "Every source file in the read-only sources mount (data/sources/): the Ontario files (scripts/sources/build_source_file.py) and the call-list files (scripts/sources/build_call_list.py).",
+      "parameters": {
+        "fileSelector": "/data/sources/*.csv",
+        "options": {}
+      }
+    },
+    {
+      "id": "0b6f2a10-0002-4e02-9a02-000000000012",
+      "name": "Pick newest source file",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1980,
+        -120
+      ],
+      "parameters": {
+        "jsCode": "// The newest source file of each kind: the builders name each one by its date.\n//   <date>-ontario-sources.csv  NPRI and the ODB (scripts/sources/build_source_file.py): needed\n//   <date>-call-list.csv        Daniel's call list (scripts/sources/build_call_list.py): if there is one\n// No Ontario file stops the run loudly, before anything is saved. Other files are ignored.\nconst KINDS = [['ontario-sources', true], ['call-list', false]];\nconst name = (i) => i.binary.data.fileName || '';\nconst files = $input.all().filter((i) => i.binary && i.binary.data);\nconst out = [];\nfor (const [kind, needed] of KINDS) {\n  const own = files.filter((i) => new RegExp(`^[0-9]{4}-[0-9]{2}-[0-9]{2}-${kind}[.]csv$`).test(name(i)));\n  if (own.length === 0) {\n    if (needed) throw new Error('No source file in data/sources/: build one with scripts/sources/build_source_file.py');\n    continue;\n  }\n  own.sort((a, b) => (name(a) < name(b) ? -1 : name(a) > name(b) ? 1 : 0));\n  const newest = own[own.length - 1];\n  out.push({ json: { file_name: name(newest), kind }, binary: newest.binary });\n}\nreturn out;\n"
+      }
+    },
+    {
+      "id": "0b6f2a10-0002-4e02-9a02-000000000013",
+      "name": "Source file text",
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1,
+      "position": [
+        2200,
+        -120
+      ],
+      "parameters": {
+        "operation": "text",
+        "options": {}
+      }
+    },
+    {
+      "id": "0b6f2a10-0002-4e02-9a02-000000000014",
+      "name": "Parse source file",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2420,
+        -120
+      ],
+      "parameters": {
+        "jsCode": "// Each source file's rows, joined: attribution lines starting with # at the\n// top, then a CSV header and one row per source record. A file without these\n// columns, or with no rows, stops the run loudly. A call-list file also needs\n// domain and named_contact, and holds call_list rows only.\nconst NEEDED = ['source', 'source_record_id', 'name', 'street', 'city', 'province', 'postal_code',\n  'country', 'latitude', 'longitude', 'location_quality', 'industry_code', 'employees_low',\n  'employees_high', 'source_detail'];\nconst picked = $('Pick newest source file').all().map((i) => i.json);\nconst texts = $input.all().map((i) => String(i.json.data || ''));\nif (texts.length !== picked.length) throw new Error(`Read ${texts.length} source file(s), expected ${picked.length}`);\n\n// CSV as Python's csv module writes it: a quoted field may hold commas, \"\" and line breaks.\nfunction parse(csv) {\n  const rows = [];\n  let row = [];\n  let field = '';\n  let quoted = false;\n  for (let i = 0; i < csv.length; i += 1) {\n    const ch = csv[i];\n    if (quoted) {\n      if (ch === '\"' && csv[i + 1] === '\"') { field += '\"'; i += 1; }\n      else if (ch === '\"') quoted = false;\n      else field += ch;\n    } else if (ch === '\"') quoted = true;\n    else if (ch === ',') { row.push(field); field = ''; }\n    else if (ch === '\\n' || ch === '\\r') {\n      if (ch === '\\r' && csv[i + 1] === '\\n') i += 1;\n      row.push(field); rows.push(row); row = []; field = '';\n    } else field += ch;\n  }\n  if (field !== '' || row.length) { row.push(field); rows.push(row); }\n  return rows.filter((r) => r.length > 1 || r[0] !== '');\n}\n\nconst out = [];\npicked.forEach(({ file_name: fileName, kind }, f) => {\n  const lines = texts[f].split('\\n');\n  let start = 0;\n  while (start < lines.length && lines[start].startsWith('#')) start += 1;\n  const [header, ...data] = parse(lines.slice(start).join('\\n'));\n  const needed = kind === 'call-list' ? [...NEEDED, 'domain', 'named_contact'] : NEEDED;\n  const missing = needed.filter((c) => !(header || []).includes(c));\n  if (missing.length) throw new Error(`Source file ${fileName} lacks the column(s) ${missing.join(', ')}`);\n  if (data.length === 0) throw new Error(`Source file ${fileName} has no rows`);\n  data.forEach((cells, i) => {\n    if (cells.length !== header.length) {\n      throw new Error(`Source file ${fileName}, row ${i + 1}: ${cells.length} values for ${header.length} columns`);\n    }\n    const row = Object.fromEntries(header.map((h, k) => [h, cells[k]]));\n    if ((kind === 'call-list') !== (row.source === 'call_list')) {\n      throw new Error(`Source file ${fileName}, row ${i + 1}: source '${row.source}' doesn't belong in a ${kind} file`);\n    }\n    out.push({ json: row });\n  });\n});\nreturn out;\n"
+      }
+    },
+    {
+      "id": "0b6f2a10-0002-4e02-9a02-000000000015",
+      "name": "Normalise source rows",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.1,
+      "position": [
+        2640,
+        -120
+      ],
+      "notes": "Postal codes, provinces and countries in the database's forms (open item 19).",
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "value": "LgNormalise00001",
+          "mode": "id"
+        },
+        "mode": "once",
+        "options": {}
+      }
+    },
+    {
+      "id": "0b6f2a10-0002-4e02-9a02-000000000016",
+      "name": "Search area",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2860,
+        -120
+      ],
+      "parameters": {
+        "jsCode": "// One item for the source filter: the search's area, the industry codes of its\n// segments (the profile's request_segments[].naics), and every normalised row.\nconst search = $('Input check').first().json.search_row;\nconst profile = $('Parse profiles').all().map((i) => i.json.data).find((p) => p.profile_id === search.profile);\nif (!profile) throw new Error(`Profile '${search.profile}' wasn't read`);\nconst codes = [...new Set(profile.request_segments\n  .filter((s) => search.segments.includes(s.id)).flatMap((s) => s.naics || []))];\nconst point = $('Read centre point').first().json;\nconst area = search.centre\n  ? { centre: search.centre, latitude: point.latitude ?? null, longitude: point.longitude ?? null,\n      radius_km: search.radius_km }\n  : { centre: null, province: search.province };\nreturn [{ json: { area, industry_codes: codes, rows: $input.all().map((i) => i.json) } }];\n"
+      }
+    },
+    {
+      "id": "0b6f2a10-0002-4e02-9a02-000000000017",
+      "name": "Filter source rows",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.1,
+      "position": [
+        3080,
+        -120
+      ],
+      "notes": "The rows in the search's area and segments, nearest first (one item back: picked and counts).",
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "value": "LgSourceFilter01",
+          "mode": "id"
+        },
+        "mode": "once",
+        "options": {}
+      }
+    },
+    {
+      "id": "0b6f2a10-0002-4e02-9a02-000000000018",
+      "name": "Save source records",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        3300,
+        -120
+      ],
+      "notes": "Every picked row through save_source_records() in one call (0004): save_company() for each, its details, and the company listed for this search. Always one row of counts back, even for no rows.",
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH p AS (SELECT $1::jsonb AS j),\nsaved AS (SELECT s.* FROM p, save_source_records((p.j ->> 'search_id')::bigint, p.j -> 'rows') s)\nSELECT count(*) FILTER (WHERE outcome = 'added')     AS added,\n       count(*) FILTER (WHERE outcome = 'updated')   AS updated,\n       count(*) FILTER (WHERE outcome = 'set_aside') AS set_aside,\n       count(*) FILTER (WHERE outcome = 'blocked')   AS blocked,\n       count(DISTINCT company_id) FILTER (WHERE outcome IN ('added', 'updated')) AS companies,\n       coalesce(jsonb_agg(jsonb_build_object('record', source || ':' || source_record_id,\n                                             'outcome', outcome, 'reason', reason))\n                FILTER (WHERE outcome IN ('set_aside', 'blocked')), '[]'::jsonb) AS not_saved\n  FROM saved;",
+        "options": {
+          "queryReplacement": "={{ [ { search_id: $('Log accepted search').first().json.search_id, rows: $json.picked } ] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "REPLACE_ME",
+          "name": "leadgen_app (leadgen)"
+        }
+      }
+    },
+    {
+      "id": "0b6f2a10-0002-4e02-9a02-000000000019",
+      "name": "Discover counts",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3520,
+        -120
+      ],
+      "parameters": {
+        "jsCode": "// The discover stage's counts, for the run log and the reply (contract v3).\nconst f = $('Filter source rows').first().json;\nconst s = $input.first().json;\nconst n = (v) => Number(v || 0);\nconst blanked = f.picked.reduce((k, r) => k + (Array.isArray(r.normalise_problems) ? r.normalise_problems.length : 0), 0);\nreturn [{ json: { counts: { discover: {\n  source_files: $('Pick newest source file').all().map((i) => i.json.file_name),\n  rows_in_file: f.counts.rows, in_area: f.counts.picked, other_industry: f.counts.other_industry,\n  outside_area: f.counts.outside_area, no_map_point: f.counts.no_map_point,\n  values_left_blank: blanked,\n  added: n(s.added), updated: n(s.updated), set_aside: n(s.set_aside), blocked: n(s.blocked),\n  companies: n(s.companies), not_saved: s.not_saved || [],\n} } } }];\n"
+      }
+    },
+    {
+      "id": "0b6f2a10-0002-4e02-9a02-0000000000d1",
+      "name": "Recheck website reviews",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        3630,
+        -620
+      ],
+      "alwaysOutputData": true,
+      "notes": "Before the finder (0008, 11 Nov 2026): earlier hand-check cases whose website a call-list company has are merged into it, from the website the check recorded. No Brave query. Always one row of counts back.",
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH p AS (SELECT $1::jsonb AS j),\nr AS (SELECT x.* FROM p, recheck_website_reviews((p.j ->> 'search_id')::bigint) x)\nSELECT count(*) FILTER (WHERE r.outcome = 'merged')  AS merged_from_review,\n       count(*) FILTER (WHERE r.outcome <> 'merged') AS rechecked_not_merged,\n       coalesce(jsonb_agg(jsonb_build_object('company', r.company_id, 'survivor', r.survivor,\n                                             'outcome', r.outcome)), '[]'::jsonb) AS rechecked\n  FROM r;",
+        "options": {
+          "queryReplacement": "={{ [ { search_id: $('Log accepted search').first().json.search_id } ] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "REPLACE_ME",
+          "name": "leadgen_app (leadgen)"
+        }
+      }
+    },
+    {
+      "id": "0b6f2a10-0002-4e02-9a02-000000000024",
+      "name": "Companies to look up",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        3740,
+        -420
+      ],
+      "alwaysOutputData": true,
+      "notes": "Stage 1, find websites (Phase 2 step 7): the companies this search found that have no website and weren't set aside, nearest first. One whose website was looked for in the last 90 days isn't looked for again: it is set aside for this search, with the date and what that check found. One found only in NPRI with its newest report before 2015 isn't looked for either (old_npri_only(), 0006; open item 36): set aside with the reason.",
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH p AS (SELECT $1::jsonb AS j),\narea AS (SELECT c.latitude, c.longitude FROM centres c, p WHERE c.name = p.j ->> 'centre'),\nfound AS (SELECT DISTINCT surviving_company(st.company_id) AS company_id\n            FROM stage_status st, p\n           WHERE st.search_id = (p.j ->> 'search_id')::bigint AND st.state <> 'set_aside'),\nnosite AS (\n  SELECT co.company_id, co.name, co.city,\n         (SELECT round(min(distance_km(a.latitude, a.longitude, cs.latitude, cs.longitude)), 1)\n            FROM company_sources cs, area a\n           WHERE surviving_company(cs.company_id) = co.company_id) AS distance_km,\n         coalesce(lc.checked_at > now() - interval '90 days', false) AS looked_for_recently,\n         lc.checked_at, lc.outcome AS last_outcome, lc.note AS last_note,\n         old_npri_only(co.company_id) AS old_npri_year\n    FROM found f\n    JOIN companies co ON co.company_id = f.company_id\n    LEFT JOIN LATERAL (SELECT wc.checked_at, wc.outcome, wc.note\n                         FROM website_checks wc\n                        WHERE surviving_company(wc.company_id) = co.company_id\n                        ORDER BY wc.checked_at DESC, wc.website_check_id DESC\n                        LIMIT 1) lc ON true\n   WHERE co.domain IS NULL),\nrecent AS (\n  UPDATE stage_status st\n     SET stage = 'discover', state = 'set_aside', updated_at = now(),\n         reason = format('no website: looked for on %s (%s)',\n                         to_char(n.checked_at AT TIME ZONE 'America/Toronto', 'YYYY-MM-DD'),\n                         coalesce(n.last_note, n.last_outcome))\n    FROM nosite n, p\n   WHERE n.looked_for_recently\n     AND st.search_id = (p.j ->> 'search_id')::bigint AND surviving_company(st.company_id) = n.company_id\n  RETURNING st.company_id),\nold AS (\n  UPDATE stage_status st\n     SET stage = 'discover', state = 'set_aside', updated_at = now(),\n         reason = format('NPRI only, last report %s (before 2015): website not looked for', n.old_npri_year)\n    FROM nosite n, p\n   WHERE NOT n.looked_for_recently AND n.old_npri_year IS NOT NULL\n     AND st.search_id = (p.j ->> 'search_id')::bigint AND surviving_company(st.company_id) = n.company_id\n  RETURNING st.company_id)\nSELECT n.company_id, n.name, n.city, n.distance_km, n.looked_for_recently,\n       (NOT n.looked_for_recently AND n.old_npri_year IS NOT NULL) AS old_npri,\n       (SELECT count(*) FROM recent) AS set_aside_recent,\n       (SELECT count(*) FROM old) AS set_aside_old_npri\n  FROM nosite n\n ORDER BY n.distance_km NULLS LAST, n.company_id;",
+        "options": {
+          "queryReplacement": "={{ [ { search_id: $('Log accepted search').first().json.search_id, centre: $('Input check').first().json.search_row.centre } ] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "REPLACE_ME",
+          "name": "leadgen_app (leadgen)"
+        }
+      }
+    },
+    {
+      "id": "0b6f2a10-0002-4e02-9a02-000000000025",
+      "name": "Website jobs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3960,
+        -420
+      ],
+      "parameters": {
+        "jsCode": "// One job per company to look up, nearest first, up to the company limit (the\n// rest are left for a later run). With none, one marker item, so the stage still\n// reports its counts.\nconst rows = $input.all().map((i) => i.json).filter((r) => r.company_id !== undefined && r.company_id !== null);\nconst searchId = Number($('Log accepted search').first().json.search_id);\nconst limit = $('Input check').first().json.company_limit;\n// Old NPRI-only companies (open item 36) were set aside by the query: no query is spent on them.\nconst oldNpri = rows.filter((r) => r.old_npri === true).length;\nconst due = rows.filter((r) => r.looked_for_recently !== true && r.old_npri !== true);\nconst take = limit === null ? due : due.slice(0, limit);\nconst base = { without_website: rows.length, looked_for_recently: rows.filter((r) => r.looked_for_recently === true).length,\n  set_aside_old_npri: oldNpri, left_for_later: due.length - take.length, company_limit: limit,\n  merged_from_review: Number($('Recheck website reviews').first().json.merged_from_review || 0) };\nif (take.length === 0) return [{ json: { none: true, base } }];\nreturn take.map((r) => ({ json: { search_id: searchId, company_id: Number(r.company_id), company_name: r.name,\n  city: r.city, base } }));\n"
+      }
+    },
+    {
+      "id": "0b6f2a10-0002-4e02-9a02-000000000026",
+      "name": "Any websites to find?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4180,
+        -420
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "0b6f2a10-0002-4e02-9a02-0000000000c4",
+              "leftValue": "={{ $json.none !== true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "0b6f2a10-0002-4e02-9a02-000000000027",
+      "name": "Find websites",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.1,
+      "position": [
+        4400,
+        -520
+      ],
+      "notes": "One company per run of the finder, one after another: hold, one Brave query (1 a second), up to 3 sites read, the result saved before the next company starts.",
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "value": "LgFindWebsite001",
+          "mode": "id"
+        },
+        "mode": "each",
+        "options": {}
+      }
+    },
+    {
+      "id": "0b6f2a10-0002-4e02-9a02-000000000028",
+      "name": "Finder counts",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4620,
+        -520
+      ],
+      "parameters": {
+        "jsCode": "// The website finder's counts, added to the run log's (contract v4). found =\n// websites saved; set_aside = set aside or blocked for this search, with their\n// reasons counted (company and search numbers, sums and dates evened out);\n// merged = the website was another company's, so the two merged (open item 34:\n// was one count, found_but_set_aside, before 14 Nov 2026).\nconst results = $input.all().map((i) => i.json);\nconst base = $('Website jobs').first().json.base;\nconst count = (o) => results.filter((r) => r.outcome === o).length;\nconst why = {};\nfor (const r of results.filter((x) => x.aside_reason)) {\n  const k = String(r.aside_reason).replace(/(company|search) [0-9]+/g, '$1 N').replace(/US\\$[0-9.]+/g, 'US$x')\n    .replace(/site [0-9]+ of [0-9]+/g, 'site N of M').replace(/[0-9]+ (results|sites)/g, 'N $1')\n    .replace(/; [0-9]+ couldn't/g, \"; N couldn't\");\n  why[k] = (why[k] || 0) + 1;\n}\nconst spent = results.reduce((s, r) => s + (Number(r.cost_usd) || 0), 0);\nreturn [{ json: { counts: { ...$('Discover counts').first().json.counts, find_websites: { ...base,\n  searched: results.filter((r) => r.searched === true).length, found: count('updated'), none: count('none'),\n  not_readable: count('not_readable'), set_aside: count('set_aside') + count('blocked'),\n  merged: count('merged'), not_searched_no_hold: count('cap_reached'), set_aside_why: why, brave_usd: Math.round(spent * 1e6) / 1e6 } } } }];\n"
+      }
+    },
+    {
+      "id": "0b6f2a10-0002-4e02-9a02-000000000029",
+      "name": "No websites to find",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4400,
+        -320
+      ],
+      "parameters": {
+        "jsCode": "// No company in this search needs its website looked for: the same counts, the\n// finder's all zero.\nconst base = $input.first().json.base;\nreturn [{ json: { counts: { ...$('Discover counts').first().json.counts, find_websites: { ...base,\n  searched: 0, found: 0, none: 0, not_readable: 0, set_aside: 0, merged: 0, not_searched_no_hold: 0,\n  set_aside_why: {}, brave_usd: 0 } } } }];\n"
+      }
+    },
+    {
+      "id": "0b6f2a10-0002-4e02-9a02-00000000002a",
+      "name": "Counts after finder",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4840,
+        -420
+      ],
+      "parameters": {
+        "jsCode": "// Where the finder's two paths meet: the counts so far, for the page reader.\nreturn [{ json: { counts: $input.first().json.counts } }];\n"
+      }
+    },
+    {
+      "id": "0b6f2a10-0002-4e02-9a02-00000000001a",
+      "name": "Companies with a website",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        3740,
+        -120
+      ],
+      "alwaysOutputData": true,
+      "notes": "Stage 1, read pages (Phase 2 step 8): the companies this search found that have a website and weren't set aside, nearest first (distance from the centre to the company's nearest source record).",
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH p AS (SELECT $1::jsonb AS j),\narea AS (SELECT c.latitude, c.longitude FROM centres c, p WHERE c.name = p.j ->> 'centre'),\nfound AS (SELECT DISTINCT surviving_company(st.company_id) AS company_id\n            FROM stage_status st, p\n           WHERE st.search_id = (p.j ->> 'search_id')::bigint AND st.state <> 'set_aside')\nSELECT co.company_id, co.name, co.domain,\n       (SELECT round(min(distance_km(a.latitude, a.longitude, cs.latitude, cs.longitude)), 1)\n          FROM company_sources cs, area a\n         WHERE surviving_company(cs.company_id) = co.company_id) AS distance_km\n  FROM found f\n  JOIN companies co ON co.company_id = f.company_id\n WHERE co.domain IS NOT NULL\n ORDER BY distance_km NULLS LAST, co.company_id;",
+        "options": {
+          "queryReplacement": "={{ [ { search_id: $('Log accepted search').first().json.search_id, centre: $('Input check').first().json.search_row.centre } ] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "REPLACE_ME",
+          "name": "leadgen_app (leadgen)"
+        }
+      }
+    },
+    {
+      "id": "0b6f2a10-0002-4e02-9a02-00000000001b",
+      "name": "Site jobs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3960,
+        -120
+      ],
+      "parameters": {
+        "jsCode": "// One job per company with a website, nearest first. With none, one marker\n// item, so the stage still reports its counts.\nconst rows = $input.all().map((i) => i.json).filter((r) => r.company_id !== undefined && r.company_id !== null);\nif (rows.length === 0) return [{ json: { none: true } }];\nreturn rows.map((r) => ({ json: { url: `https://${r.domain}/`, company_name: r.name, company_id: Number(r.company_id),\n  domain: r.domain, distance_km: r.distance_km === null ? null : Number(r.distance_km) } }));\n"
+      }
+    },
+    {
+      "id": "0b6f2a10-0002-4e02-9a02-00000000001c",
+      "name": "Any sites to read?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4180,
+        -120
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "0b6f2a10-0002-4e02-9a02-0000000000c3",
+              "leftValue": "={{ $json.none !== true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "0b6f2a10-0002-4e02-9a02-00000000001d",
+      "name": "Read company sites",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.1,
+      "position": [
+        4400,
+        -220
+      ],
+      "notes": "One site per run of the reader, one after another, so each keeps inside its own time limit (Phase 0 rules: robots.txt, 2 s a host, 30 s, 3 MB).",
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "value": "LgReadSite000001",
+          "mode": "id"
+        },
+        "mode": "each",
+        "options": {}
+      }
+    },
+    {
+      "id": "0b6f2a10-0002-4e02-9a02-00000000001e",
+      "name": "Phones to normalise",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4620,
+        -220
+      ],
+      "parameters": {
+        "jsCode": "// The main phone is kept only when a readable site's home page has exactly one\n// tel: number (Phase 2 plan). One item per site; the phone blank otherwise.\nreturn $input.all().map((i) => ({ json: { company_id: i.json.company_id, domain: i.json.domain,\n  name: i.json.company_name, url: i.json.final_url,\n  phone: i.json.readable && (i.json.phones || []).length === 1 ? i.json.phones[0] : null } }));\n"
+      }
+    },
+    {
+      "id": "0b6f2a10-0002-4e02-9a02-00000000001f",
+      "name": "Normalise phones",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.1,
+      "position": [
+        4840,
+        -220
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "value": "LgNormalise00001",
+          "mode": "id"
+        },
+        "mode": "once",
+        "options": {}
+      }
+    },
+    {
+      "id": "0b6f2a10-0002-4e02-9a02-000000000020",
+      "name": "Website results",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5060,
+        -220
+      ],
+      "parameters": {
+        "jsCode": "// One item for the database: each main phone to save (normalised; an unreadable\n// one is dropped), and each site that couldn't be read, with the reason.\nconst sites = $('Read company sites').all().map((i) => i.json);\nreturn [{ json: {\n  search_id: $('Log accepted search').first().json.search_id,\n  phones: $input.all().map((i) => i.json).filter((j) => j.phone),\n  set_aside: sites.filter((s) => !s.readable)\n    .map((s) => ({ company_id: s.company_id, reason: `website not readable: ${s.why_not}` })),\n} }];\n"
+      }
+    },
+    {
+      "id": "0b6f2a10-0002-4e02-9a02-000000000021",
+      "name": "Save phones, set aside unreadable",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        5280,
+        -220
+      ],
+      "notes": "A main phone goes through save_company() with the company's own website as its source record (source website, record id the domain), so the do-not-contact list is checked and a phone already on file is kept. A company whose phone is on the list, or whose site can't be read, is set aside for this search with the reason (stage_status).",
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH p AS (SELECT $1::jsonb AS j),\nphones AS (\n  SELECT (e.value ->> 'company_id')::bigint AS company_id, s.outcome, s.reason\n    FROM p, jsonb_array_elements(p.j -> 'phones') e,\n         LATERAL save_company('website', e.value ->> 'domain', e.value ->> 'name',\n                              p_domain => e.value ->> 'domain', p_main_phone => e.value ->> 'phone',\n                              p_source_url => e.value ->> 'url',\n                              p_search_id => (p.j ->> 'search_id')::bigint) s),\naside AS (\n  SELECT (u.value ->> 'company_id')::bigint AS company_id, u.value ->> 'reason' AS reason\n    FROM p, jsonb_array_elements(p.j -> 'set_aside') u\n  UNION ALL\n  SELECT company_id, 'the main phone on its website is on the do-not-contact list' FROM phones WHERE outcome = 'blocked'),\nmarked AS (\n  UPDATE stage_status st SET stage = 'classify', state = 'set_aside', reason = a.reason, updated_at = now()\n    FROM aside a, p\n   WHERE st.search_id = (p.j ->> 'search_id')::bigint AND surviving_company(st.company_id) = a.company_id\n  RETURNING st.company_id)\nSELECT (SELECT count(*) FROM phones WHERE outcome = 'updated') AS phones_checked,\n       (SELECT count(*) FROM phones WHERE outcome NOT IN ('updated', 'blocked')) AS phones_not_saved,\n       (SELECT coalesce(jsonb_agg(company_id), '[]'::jsonb) FROM phones WHERE outcome = 'blocked') AS blocked_ids,\n       (SELECT count(*) FROM marked) AS set_aside;",
+        "options": {
+          "queryReplacement": "={{ [ $json ] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "REPLACE_ME",
+          "name": "leadgen_app (leadgen)"
+        }
+      }
+    },
+    {
+      "id": "0b6f2a10-0002-4e02-9a02-000000000022",
+      "name": "Page counts",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5500,
+        -220
+      ],
+      "parameters": {
+        "jsCode": "// The page reader's counts, added to the run log's, and every site read, for\n// the classify stage (a blocked company is marked and never classified).\nconst sites = $('Read company sites').all().map((i) => i.json);\nconst saved = $input.first().json;\nconst blocked = new Set((saved.blocked_ids || []).map(Number));\nconst why = {};\nfor (const s of sites.filter((x) => !x.readable)) {\n  const k = String(s.why_not).replace(/[0-9]+ words/, 'N words').replace(/ on [^ ]+/, ' on the site');\n  why[k] = (why[k] || 0) + 1;\n}\nconst counts = { ...$('Counts after finder').first().json.counts, read_pages: {\n  companies_with_website: sites.length, readable: sites.filter((s) => s.readable).length,\n  not_readable: sites.filter((s) => !s.readable).length, not_readable_why: why,\n  main_phones_checked: Number(saved.phones_checked || 0), main_phones_not_saved: Number(saved.phones_not_saved || 0),\n  blocked: blocked.size, set_aside: Number(saved.set_aside || 0) } };\nreturn [{ json: { counts, sites: sites.map((s) => ({ ...s, blocked: blocked.has(Number(s.company_id)) })) } }];\n"
+      }
+    },
+    {
+      "id": "0b6f2a10-0002-4e02-9a02-000000000023",
+      "name": "No sites to read",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4400,
+        -20
+      ],
+      "parameters": {
+        "jsCode": "// No company in this search has a website yet: the same counts, all zero.\nreturn [{ json: { counts: { ...$('Counts after finder').first().json.counts, read_pages: {\n  companies_with_website: 0, readable: 0, not_readable: 0, not_readable_why: {}, main_phones_checked: 0,\n  main_phones_not_saved: 0, blocked: 0, set_aside: 0 } }, sites: [] } }];\n"
+      }
+    },
+    {
+      "id": "0b6f2a10-0002-4e02-9a02-00000000000a",
+      "name": "Stage 3: find people (empty)",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        7260,
+        -120
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "0b6f2a10-0002-4e02-9a02-00000000000b",
+      "name": "Stage 4: verify and rank (empty)",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        7480,
+        -120
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "0b6f2a10-0002-4e02-9a02-00000000000c",
+      "name": "Mark search completed",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        7700,
+        -120
+      ],
+      "alwaysOutputData": true,
+      "notes": "Always outputs an item, so a row that wasn't updated stops the run at the next step instead of ending it silently.",
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH p AS (SELECT $1::jsonb AS j)\nUPDATE searches s\n   SET status = 'completed', counts = p.j -> 'counts', finished_at = now()\n  FROM p\n WHERE s.search_id = (p.j ->> 'search_id')::bigint AND s.status = 'running'\nRETURNING s.search_id, s.status, s.dry_run, s.is_test, s.counts;",
+        "options": {
+          "queryReplacement": "={{ [ { search_id: $('Log accepted search').first().json.search_id, counts: $json.counts || {} } ] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "REPLACE_ME",
+          "name": "leadgen_app (leadgen)"
+        }
+      }
+    },
+    {
+      "id": "0b6f2a10-0002-4e02-9a02-00000000000d",
+      "name": "Reply: accepted",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        7920,
+        -120
+      ],
+      "parameters": {
+        "jsCode": "// Reply for an accepted search (docs/CONTRACT.md section 4).\nconst done = $input.first().json;\nif (!done || done.status !== 'completed') {\n  throw new Error('The run-log row was not marked completed');\n}\nreturn [{\n  json: {\n    ok: true,\n    search_id: Number(done.search_id),\n    status: 'completed',\n    dry_run: done.dry_run,\n    test_run: done.is_test === true,\n    effective_spend_cap_usd: $('Input check').first().json.effective_spend_cap_usd,\n    counts: done.counts || {},\n  },\n}];\n"
+      }
+    },
+    {
+      "id": "0b6f2a10-0002-4e02-9a02-00000000000e",
+      "name": "Log rejected search",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1320,
+        120
+      ],
+      "notes": "A bad request is not a system failure: a rejected run-log row with the raw request and every problem, and no error_log row (review M9).",
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH p AS (SELECT $1::jsonb AS j)\nINSERT INTO searches (request, status, errors, finished_at, n8n_execution_id, is_test)\nSELECT j->'request', 'rejected', j->'errors', now(), j->>'execution_id', (j->>'is_test')::boolean\n  FROM p\nRETURNING search_id, is_test;",
+        "options": {
+          "queryReplacement": "={{ [ $json.search_row ] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "REPLACE_ME",
+          "name": "leadgen_app (leadgen)"
+        }
+      }
+    },
+    {
+      "id": "0b6f2a10-0002-4e02-9a02-00000000000f",
+      "name": "Reply: rejected",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        120
+      ],
+      "parameters": {
+        "jsCode": "// Reply for a bad request (docs/CONTRACT.md section 4): every problem at once.\nconst row = $input.first().json;\nif (!row || row.search_id == null) {\n  throw new Error('The rejected request was not logged');\n}\nreturn [{\n  json: {\n    ok: false,\n    search_id: Number(row.search_id),\n    status: 'rejected',\n    test_run: row.is_test === true,\n    errors: $('Input check').first().json.errors,\n  },\n}];\n"
+      }
+    },
+    {
+      "id": "0b6f2a10-0002-4e02-9a02-000000000010",
+      "name": "Test run?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1430,
+        -300
+      ],
+      "notes": "A test run (the saved request cases) ends here: the run-log row is marked completed and no stage runs, so tests never call an outside service or spend (open item 21).",
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "0b6f2a10-0002-4e02-9a02-0000000000c2",
+              "leftValue": "={{ $json.is_test }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "0b6f2a10-0002-4e02-9a02-000000000030",
+      "name": "Classify after pages",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5720,
+        -120
+      ],
+      "parameters": {
+        "jsCode": "// The counts so far and every site read, from whichever way the page stage ended.\nconst j = $input.first().json;\nreturn [{ json: { counts: j.counts || {}, sites: j.sites || [] } }];\n"
+      }
+    },
+    {
+      "id": "0b6f2a10-0002-4e02-9a02-000000000031",
+      "name": "Current verdicts",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        5940,
+        -120
+      ],
+      "notes": "Which of the companies read already have a current verdict for this profile (Gemini's or Daniel's, current_verdicts): they're never sent again.",
+      "credentials": {
+        "postgres": {
+          "id": "REPLACE_ME",
+          "name": "leadgen_app (leadgen)"
+        }
+      },
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH p AS (SELECT $1::jsonb AS j)\nSELECT coalesce(jsonb_agg(DISTINCT cv.company_id), '[]'::jsonb) AS classified\n  FROM p, current_verdicts cv\n WHERE cv.profile = p.j ->> 'profile'\n   AND cv.company_id IN (SELECT surviving_company(e::bigint) FROM jsonb_array_elements_text(p.j -> 'company_ids') e);",
+        "options": {
+          "queryReplacement": "={{ [ { profile: $('Input check').first().json.search_row.profile, company_ids: $json.sites.map((s) => s.company_id) } ] }}"
+        }
+      }
+    },
+    {
+      "id": "0b6f2a10-0002-4e02-9a02-000000000032",
+      "name": "Classify jobs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6160,
+        -120
+      ],
+      "parameters": {
+        "jsCode": "// Stage 2, classify (MVP session 1). One job per readable site that isn't on the\n// do-not-contact list, nearest first, up to the company limit (the rest are left\n// for a later run). A company that already has a current verdict for this\n// profile (Gemini's or Daniel's) is skipped: it's never sent again. With none to\n// classify, one marker item, so the stage still reports its counts.\nconst before = $('Classify after pages').first().json;\nconst already = new Set(($input.first().json.classified || []).map(Number));\nconst searchId = Number($('Log accepted search').first().json.search_id);\nconst profile = $('Input check').first().json.search_row.profile;\nconst limit = $('Input check').first().json.company_limit;\nconst sites = (before.sites || []).filter((s) => s.readable === true && s.blocked !== true);\nconst due = sites.filter((s) => !already.has(Number(s.company_id)));\nconst take = limit === null ? due : due.slice(0, limit);\nconst base = { readable_sites: sites.length, already_classified: sites.length - due.length,\n  left_for_later: due.length - take.length, company_limit: limit };\nif (take.length === 0) return [{ json: { none: true, base } }];\nreturn take.map((s) => ({ json: { search_id: searchId, company_id: Number(s.company_id), company_name: s.company_name,\n  profile, pages: s.pages, save: true, base } }));\n"
+      }
+    },
+    {
+      "id": "0b6f2a10-0002-4e02-9a02-000000000033",
+      "name": "Any to classify?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        6380,
+        -120
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "0b6f2a10-0002-4e02-9a02-0000000000f3",
+              "leftValue": "={{ $json.none !== true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "0b6f2a10-0002-4e02-9a02-000000000034",
+      "name": "Classify companies",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.1,
+      "position": [
+        6600,
+        -220
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "value": "LgClassify000001",
+          "mode": "id"
+        },
+        "mode": "each",
+        "options": {}
+      }
+    },
+    {
+      "id": "0b6f2a10-0002-4e02-9a02-000000000035",
+      "name": "Classify counts",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6820,
+        -220
+      ],
+      "parameters": {
+        "jsCode": "// The classify counts, added to the run log's. Verdicts are counted after the\n// quote check; made_unclear counts verdicts the quote check turned to unclear.\nconst results = $input.all().map((i) => i.json);\nconst base = $('Classify jobs').first().json.base;\nconst tally = (f) => results.reduce((acc, r) => { const k = f(r); if (k) acc[k] = (acc[k] || 0) + 1; return acc; }, {});\nconst classify = { ...base, sent: results.filter((r) => r.outcome !== 'no_hold').length,\n  verdicts: tally((r) => (r.outcome === 'verdict' ? r.verdict : null)),\n  made_unclear: results.filter((r) => r.outcome === 'verdict' && r.verdict === 'unclear' && r.model_verdict !== 'unclear').length,\n  bad_ai_reply: results.filter((r) => r.outcome === 'bad_ai_reply').length,\n  bad_ai_reply_why: tally((r) => (r.outcome === 'bad_ai_reply' ? r.failure : null)),\n  not_classified_no_hold: results.filter((r) => r.outcome === 'no_hold').length,\n  already_saved: results.filter((r) => r.outcome === 'already_classified').length,\n  gemini_usd: Number(results.reduce((s, r) => s + (Number(r.cost_usd) || 0), 0).toFixed(6)) };\nreturn [{ json: { counts: { ...$('Classify after pages').first().json.counts, classify } } }];\n"
+      }
+    },
+    {
+      "id": "0b6f2a10-0002-4e02-9a02-000000000036",
+      "name": "Nothing to classify",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6600,
+        -20
+      ],
+      "parameters": {
+        "jsCode": "// Nothing to classify in this search: the same counts, all zero.\nconst base = $input.first().json.base;\nreturn [{ json: { counts: { ...$('Classify after pages').first().json.counts, classify: { ...base, sent: 0,\n  verdicts: {}, made_unclear: 0, bad_ai_reply: 0, bad_ai_reply_why: {}, not_classified_no_hold: 0, already_saved: 0,\n  gemini_usd: 0 } } } }];\n"
+      }
+    }
+  ],
+  "connections": {
+    "Start": {
+      "main": [
+        [
+          {
+            "node": "Read settings and centres",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read settings and centres": {
+      "main": [
+        [
+          {
+            "node": "Read profiles",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read profiles": {
+      "main": [
+        [
+          {
+            "node": "Parse profiles",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse profiles": {
+      "main": [
+        [
+          {
+            "node": "Input check",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Input check": {
+      "main": [
+        [
+          {
+            "node": "Request valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Request valid?": {
+      "main": [
+        [
+          {
+            "node": "Log accepted search",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log rejected search",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log accepted search": {
+      "main": [
+        [
+          {
+            "node": "Test run?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Test run?": {
+      "main": [
+        [
+          {
+            "node": "Mark search completed",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Read centre point",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read centre point": {
+      "main": [
+        [
+          {
+            "node": "Read source files",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read source files": {
+      "main": [
+        [
+          {
+            "node": "Pick newest source file",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pick newest source file": {
+      "main": [
+        [
+          {
+            "node": "Source file text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Source file text": {
+      "main": [
+        [
+          {
+            "node": "Parse source file",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse source file": {
+      "main": [
+        [
+          {
+            "node": "Normalise source rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalise source rows": {
+      "main": [
+        [
+          {
+            "node": "Search area",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Search area": {
+      "main": [
+        [
+          {
+            "node": "Filter source rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter source rows": {
+      "main": [
+        [
+          {
+            "node": "Save source records",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save source records": {
+      "main": [
+        [
+          {
+            "node": "Discover counts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Discover counts": {
+      "main": [
+        [
+          {
+            "node": "Recheck website reviews",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Recheck website reviews": {
+      "main": [
+        [
+          {
+            "node": "Companies to look up",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Companies to look up": {
+      "main": [
+        [
+          {
+            "node": "Website jobs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Website jobs": {
+      "main": [
+        [
+          {
+            "node": "Any websites to find?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Any websites to find?": {
+      "main": [
+        [
+          {
+            "node": "Find websites",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "No websites to find",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find websites": {
+      "main": [
+        [
+          {
+            "node": "Finder counts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Finder counts": {
+      "main": [
+        [
+          {
+            "node": "Counts after finder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "No websites to find": {
+      "main": [
+        [
+          {
+            "node": "Counts after finder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Counts after finder": {
+      "main": [
+        [
+          {
+            "node": "Companies with a website",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Companies with a website": {
+      "main": [
+        [
+          {
+            "node": "Site jobs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Site jobs": {
+      "main": [
+        [
+          {
+            "node": "Any sites to read?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Any sites to read?": {
+      "main": [
+        [
+          {
+            "node": "Read company sites",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "No sites to read",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read company sites": {
+      "main": [
+        [
+          {
+            "node": "Phones to normalise",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Phones to normalise": {
+      "main": [
+        [
+          {
+            "node": "Normalise phones",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalise phones": {
+      "main": [
+        [
+          {
+            "node": "Website results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Website results": {
+      "main": [
+        [
+          {
+            "node": "Save phones, set aside unreadable",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save phones, set aside unreadable": {
+      "main": [
+        [
+          {
+            "node": "Page counts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Page counts": {
+      "main": [
+        [
+          {
+            "node": "Classify after pages",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "No sites to read": {
+      "main": [
+        [
+          {
+            "node": "Classify after pages",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Stage 3: find people (empty)": {
+      "main": [
+        [
+          {
+            "node": "Stage 4: verify and rank (empty)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Stage 4: verify and rank (empty)": {
+      "main": [
+        [
+          {
+            "node": "Mark search completed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark search completed": {
+      "main": [
+        [
+          {
+            "node": "Reply: accepted",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log rejected search": {
+      "main": [
+        [
+          {
+            "node": "Reply: rejected",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Classify after pages": {
+      "main": [
+        [
+          {
+            "node": "Current verdicts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Current verdicts": {
+      "main": [
+        [
+          {
+            "node": "Classify jobs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Classify jobs": {
+      "main": [
+        [
+          {
+            "node": "Any to classify?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Classify companies": {
+      "main": [
+        [
+          {
+            "node": "Classify counts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Classify counts": {
+      "main": [
+        [
+          {
+            "node": "Stage 3: find people (empty)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Nothing to classify": {
+      "main": [
+        [
+          {
+            "node": "Stage 3: find people (empty)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Any to classify?": {
+      "main": [
+        [
+          {
+            "node": "Classify companies",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Nothing to classify",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "errorWorkflow": "LgErrorWorkflow1",
+    "callerPolicy": "workflowsFromAList",
+    "callerIds": "LgTestWebhook001,LgMcpStart000001"
+  },
+  "active": false,
+  "pinData": {},
+  "tags": []
+}

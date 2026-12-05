@@ -1,0 +1,204 @@
+{
+  "id": "LgTimeoutProbe02",
+  "name": "Lead gen: time limit probe run (test only)",
+  "nodes": [
+    {
+      "id": "0b6f2a10-0022-4e22-9a22-000000000001",
+      "name": "Start",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        0
+      ],
+      "notes": "Called only by the time limit probe (tests/timeout_case.py). Stands in for the main pipeline, with no limit of its own (n8n enforces only the starting workflow's, tested 14 Nov 2026): writes a test run-log row (status running, this execution's id) the way 'Log accepted search' does, then waits 20 s, past the probe's 3-second limit: in a Wait node, or in a Code node when the probe's request says wait_in: code (code review, 16 Nov 2026: does the limit stop a long Code node, like the page reader's, mid-step?).",
+      "parameters": {
+        "inputSource": "passthrough"
+      }
+    },
+    {
+      "id": "0b6f2a10-0022-4e22-9a22-000000000002",
+      "name": "Log probe run",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        220,
+        0
+      ],
+      "notes": "A test run (is_test true), so reports leave it out. The error workflow finds it by this execution's id.",
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO searches (request, profile, country, centre, radius_km, segments, spend_cap_usd,\n                      max_contacts_per_company, dry_run, status, n8n_execution_id, is_test)\nVALUES ('{\"probe\": \"time limit\"}'::jsonb, 'sample', 'CA', 'Toronto, ON', 100, ARRAY['coatings'], 0, 1, false,\n        'running', $1, true)\nRETURNING search_id;",
+        "options": {
+          "queryReplacement": "={{ [ $execution.id ] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "REPLACE_ME",
+          "name": "leadgen_app (leadgen)"
+        }
+      }
+    },
+    {
+      "id": "0b6f2a10-0022-4e22-9a22-000000000005",
+      "name": "Wait in a Code node?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        330,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "0b6f2a10-0022-4e22-9a22-0000000000c1",
+              "leftValue": "={{ ($('Start').first().json.body || {}).wait_in === 'code' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "0b6f2a10-0022-4e22-9a22-000000000006",
+      "name": "Wait in code",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        -160
+      ],
+      "notes": "Waits 20 s inside the Code node (a timer, as the page reader waits on its requests), past the probe's limit.",
+      "parameters": {
+        "jsCode": "// Stands in for a long Code node such as the page reader's \"Read each site\": it waits 20 s on a\n// timer, inside the node, past the probe's 3-second limit (code review, 16 Nov 2026).\nawait new Promise((resolve) => setTimeout(resolve, 20000));\nreturn $input.all();\n"
+      }
+    },
+    {
+      "id": "0b6f2a10-0022-4e22-9a22-000000000003",
+      "name": "Wait past the limit",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        550,
+        0
+      ],
+      "parameters": {
+        "resume": "timeInterval",
+        "amount": 20,
+        "unit": "seconds"
+      }
+    },
+    {
+      "id": "0b6f2a10-0022-4e22-9a22-000000000004",
+      "name": "Mark probe completed",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        770,
+        0
+      ],
+      "notes": "Only reached if the time limit didn't stop the run: the saved test then fails, showing the limit doesn't work.",
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE searches SET status = 'completed', finished_at = now()\n WHERE search_id = $1::bigint AND status = 'running'\nRETURNING search_id, status;",
+        "options": {
+          "queryReplacement": "={{ [ $('Log probe run').first().json.search_id ] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "REPLACE_ME",
+          "name": "leadgen_app (leadgen)"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Start": {
+      "main": [
+        [
+          {
+            "node": "Log probe run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log probe run": {
+      "main": [
+        [
+          {
+            "node": "Wait in a Code node?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait past the limit": {
+      "main": [
+        [
+          {
+            "node": "Mark probe completed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait in a Code node?": {
+      "main": [
+        [
+          {
+            "node": "Wait in code",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Wait past the limit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait in code": {
+      "main": [
+        [
+          {
+            "node": "Mark probe completed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "errorWorkflow": "LgErrorWorkflow1",
+    "callerPolicy": "workflowsFromAList",
+    "callerIds": "LgTimeoutProbe01"
+  },
+  "active": false,
+  "pinData": {},
+  "tags": []
+}

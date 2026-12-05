@@ -1,0 +1,55 @@
+{
+  "id": "LgSourceFilter01",
+  "name": "Lead gen: source filter",
+  "nodes": [
+    {
+      "id": "0b6f2a10-0005-4e05-9a05-000000000001",
+      "name": "Start",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        0
+      ],
+      "notes": "Called with one item per search: { area, industry_codes, rows } (see the code). Makes no outside call and writes nothing.",
+      "parameters": {
+        "inputSource": "passthrough"
+      }
+    },
+    {
+      "id": "0b6f2a10-0005-4e05-9a05-000000000002",
+      "name": "Pick rows in the area",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Source filter (Phase 2 step 6): the source rows in one search's area and\n// industry codes. Each item given is one search: { area, industry_codes, rows }\n// (the pipeline sends one; the unit tests send several, one answer each).\n//   area            { centre, latitude, longitude, radius_km } for a search round\n//                   a centre, or { province } for a whole province\n//   industry_codes  the 6-digit codes of the request's segments (the profile's\n//                   request_segments[].naics)\n//   rows            the source file's rows, normalised (province as a code)\n// Returns one item each: { picked, counts }. picked holds each row in the area,\n// with distance_km from the centre (to 0.1 km; null for a province search),\n// nearest first. A row with no map point can't be placed, so it is never picked\n// by distance: counted instead. The distance is the one Phase 0 and the database\n// use (haversine, mean earth radius 6371.0088 km).\nconst rad = (d) => (d * Math.PI) / 180;\nfunction km(lat1, lon1, lat2, lon2) {\n  const a = Math.sin(rad(lat2 - lat1) / 2) ** 2\n    + Math.cos(rad(lat1)) * Math.cos(rad(lat2)) * Math.sin(rad(lon2 - lon1) / 2) ** 2;\n  return 2 * 6371.0088 * Math.asin(Math.sqrt(a));\n}\nconst num = (v) => (v === null || v === undefined || String(v).trim() === '' ? NaN : Number(v));\nconst id = (r) => `${r.source}:${r.source_record_id}`;\n\nfunction pick({ area, industry_codes: codes, rows }) {\n  if (!area || typeof area !== 'object' || !Array.isArray(codes) || codes.length === 0 || !Array.isArray(rows)) {\n    throw new Error('The source filter needs an area, at least one industry code and the rows');\n  }\n  const byCentre = area.centre !== null && area.centre !== undefined;\n  const centre = { lat: num(area.latitude), lon: num(area.longitude), radius: num(area.radius_km) };\n  if (byCentre && !(Number.isFinite(centre.lat) && Number.isFinite(centre.lon) && centre.radius > 0)) {\n    throw new Error(`Centre '${area.centre}' has no map point or radius, so no row can be placed`);\n  }\n  if (!byCentre && typeof area.province !== 'string') throw new Error('The area needs a centre or a province');\n\n  const counts = { rows: rows.length, picked: 0, other_industry: 0, no_map_point: 0, outside_area: 0 };\n  const picked = [];\n  for (const row of rows) {\n    // A call-list row has no industry code: Daniel put it on his list, so it is in\n    // scope for every segment (MVP plan, 9 Nov 2026). Any other row needs its code.\n    const listed = row.source === 'call_list' && String(row.industry_code ?? '').trim() === '';\n    if (!listed && !codes.includes(String(row.industry_code))) { counts.other_industry += 1; continue; }\n    if (!byCentre) {\n      if (row.province !== area.province) { counts.outside_area += 1; continue; }\n      picked.push({ ...row, distance_km: null });\n      continue;\n    }\n    const lat = num(row.latitude);\n    const lon = num(row.longitude);\n    if (!Number.isFinite(lat) || !Number.isFinite(lon)) { counts.no_map_point += 1; continue; }\n    const d = km(centre.lat, centre.lon, lat, lon);\n    if (d > centre.radius) { counts.outside_area += 1; continue; }\n    picked.push({ ...row, distance_km: Math.round(d * 10) / 10 });\n  }\n  picked.sort((a, b) => (a.distance_km ?? 0) - (b.distance_km ?? 0) || (id(a) < id(b) ? -1 : id(a) > id(b) ? 1 : 0));\n  counts.picked = picked.length;\n  return { picked, counts };\n}\n\nreturn $input.all().map((item, i) => ({ json: pick(item.json), pairedItem: i }));\n"
+      }
+    }
+  ],
+  "connections": {
+    "Start": {
+      "main": [
+        [
+          {
+            "node": "Pick rows in the area",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "errorWorkflow": "LgErrorWorkflow1",
+    "callerPolicy": "workflowsFromAList",
+    "callerIds": "LgMainPipeline01,LgTestWebhook001"
+  },
+  "active": false,
+  "pinData": {},
+  "tags": []
+}

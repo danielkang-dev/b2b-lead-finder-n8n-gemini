@@ -1,0 +1,669 @@
+{
+  "id": "LgClassify000001",
+  "name": "Lead gen: classify",
+  "nodes": [
+    {
+      "id": "0b6f2a10-0011-4e11-9a11-000000000001",
+      "name": "Start",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "inputSource": "passthrough"
+      },
+      "notes": "Called by the pipeline once per company to classify, and by the test workflow (the re-score route, and the unit route with saved replies only) (MVP session 1): { search_id, company_id, company_name, profile, pages, save, ref, test_reply }. One Gemini call (metered, held first through reserve_spend), the reply check, then the verdict saved, or the company set aside as a bad AI reply. Page text isn't kept: its successful runs aren't saved in n8n's history."
+    },
+    {
+      "id": "0b6f2a10-0011-4e11-9a11-000000000002",
+      "name": "Check input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// One company to classify (MVP session 1): { search_id, company_id, company_name,\n// profile, pages, save, ref, test_reply }. company_id is blank for the re-score\n// (its companies aren't in the database), save is false there, so nothing is\n// written to classifications or stage_status. The profile name picks the file\n// read next, so it must be a plain name.\nif ($input.all().length !== 1) throw new Error(`Classify: one company a call, not ${$input.all().length}`);\nconst start = $input.first().json;\nif (typeof start.profile !== 'string' || !/^[a-z0-9][a-z0-9_-]{0,62}$/.test(start.profile)) {\n  throw new Error(`Classify: profile ${JSON.stringify(start.profile)} isn't a profile name`);\n}\nif (start.test_reply === undefined && !(Number.isInteger(start.search_id) && start.search_id > 0)) {\n  throw new Error('Classify: a real call needs its search_id (the hold is made against it)');\n}\nreturn [{ json: { profile_file: `/data/profiles/${start.profile}.json` } }];\n"
+      }
+    },
+    {
+      "id": "0b6f2a10-0011-4e11-9a11-000000000003",
+      "name": "Read prompt",
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "fileSelector": "/data/prompts/classify-v1.txt",
+        "options": {}
+      },
+      "notes": "The classifier's prompt, v1 (read-only mount; its sha256 is pinned in tests/classify_cases.py)."
+    },
+    {
+      "id": "0b6f2a10-0011-4e11-9a11-000000000004",
+      "name": "Prompt text",
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1,
+      "position": [
+        660,
+        0
+      ],
+      "parameters": {
+        "operation": "text",
+        "options": {}
+      }
+    },
+    {
+      "id": "0b6f2a10-0011-4e11-9a11-000000000005",
+      "name": "Read profile",
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1,
+      "position": [
+        880,
+        0
+      ],
+      "parameters": {
+        "fileSelector": "={{ $('Check input').first().json.profile_file }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "0b6f2a10-0011-4e11-9a11-000000000006",
+      "name": "Profile text",
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1,
+      "position": [
+        1100,
+        0
+      ],
+      "parameters": {
+        "operation": "fromJson",
+        "options": {}
+      }
+    },
+    {
+      "id": "0b6f2a10-0011-4e11-9a11-000000000007",
+      "name": "Build request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Build request (MVP session 1): one company's request to Gemini, built the way\n// Phase 0 built it (scripts/phase0/gemini.py, user_text and build_request).\n//   - The prompt file is the system instruction (prompts/classify-v1.txt, pinned\n//     by its sha256 in tests/classify_cases.py).\n//   - The user part: the business name, then each page read (home, at most 1\n//     about and 2 product pages, never people pages), each capped at 1,500\n//     words; a page that landed on an address already sent isn't sent twice.\n//   - A fixed reply shape (the five fields; segments from the profile's\n//     classifier_segments), thinking low, 4,096 output tokens (thinking\n//     included). Grounding with Google Search is never turned on.\n//   - The hold counts the request at 3 characters a token (English runs about 4,\n//     so it over-counts on purpose) plus every output token allowed.\n// test_reply (a saved reply, from the test workflow's unit route only) skips the\n// hold and the call; the pipeline never sends it.\nconst MODEL = 'gemini-3.8-flash';\nconst THINKING_LEVEL = 'low';\nconst MAX_OUTPUT_TOKENS = 4096;\nconst PAGE_WORDS_MAX = 1500;\nconst CHARS_PER_TOKEN_HOLD = 3;\nconst VERDICTS = ['formulator', 'applicator', 'distributor', 'other', 'unclear'];\n\nconst start = $('Start').first().json;\nconst prompt = $('Prompt text').first().json.data;\nconst profile = $('Profile text').first().json.data || {};\nif (typeof prompt !== 'string' || !prompt.trim()) throw new Error('Build request: the prompt file is empty');\nconst segments = (Array.isArray(profile.classifier_segments) ? profile.classifier_segments : [])\n  .map((s) => s && s.segment).filter((s) => typeof s === 'string' && s !== '');\nif (segments.length === 0) throw new Error(`Build request: profile '${start.profile}' has no classifier_segments`);\nconst name = typeof start.company_name === 'string' ? start.company_name.trim() : '';\nif (!name) throw new Error('Build request: no company name');\n\nconst sent = new Set();\nconst pages = [];\nfor (const p of Array.isArray(start.pages) ? start.pages : []) {\n  if (!p || typeof p.text !== 'string' || !p.text.trim() || p.error || p.same_as_earlier) continue;\n  const url = String(p.url || '');\n  if (!url || sent.has(url)) continue;\n  sent.add(url);\n  pages.push({ kind: String(p.kind || 'page'), url, text: p.text.split(/\\s+/).filter(Boolean).slice(0, PAGE_WORDS_MAX).join(' ') });\n}\nif (pages.length === 0) throw new Error(`Build request: no page text for '${name}' (only readable sites are classified)`);\n\nconst userText = [`Business name (from public records): ${name}`,\n  ...pages.map((p, i) => `=== PAGE ${i + 1} (${p.kind}): ${p.url}\\n${p.text}`)].join('\\n\\n');\nconst body = {\n  systemInstruction: { parts: [{ text: prompt }] },\n  contents: [{ role: 'user', parts: [{ text: userText }] }],\n  generationConfig: {\n    responseMimeType: 'application/json',\n    responseJsonSchema: {\n      type: 'object',\n      properties: {\n        verdict: { type: 'string', enum: VERDICTS },\n        segment: { type: 'string', enum: [...segments].sort().concat(['none']) },\n        confidence: { type: 'number', minimum: 0, maximum: 1 },\n        quote: { type: 'string' },\n        page: { type: 'string' },\n      },\n      required: ['verdict', 'segment', 'confidence', 'quote', 'page'],\n      additionalProperties: false,\n    },\n    maxOutputTokens: MAX_OUTPUT_TOKENS,\n    thinkingConfig: { thinkingLevel: THINKING_LEVEL, includeThoughts: true },\n  },\n};\n\nconst testReply = start.test_reply === undefined ? null : start.test_reply;\nreturn [{ json: {\n  search_id: start.search_id === undefined ? null : start.search_id,\n  company_id: start.company_id === undefined || start.company_id === null ? null : Number(start.company_id),\n  company_name: name, profile: start.profile, ref: start.ref === undefined ? null : start.ref,\n  save: start.save !== false, model: MODEL, segments, body,\n  pages_sent: pages.map((p) => ({ url: p.url, text: p.text })),\n  input_tokens_hold: Math.ceil(JSON.stringify(body).length / CHARS_PER_TOKEN_HOLD),\n  test_reply: testReply, has_test_reply: testReply !== null,\n} }];\n"
+      }
+    },
+    {
+      "id": "0b6f2a10-0011-4e11-9a11-000000000008",
+      "name": "Test reply?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1540,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "0b6f2a10-0011-4e11-9a11-0000000000c8",
+              "leftValue": "={{ $json.has_test_reply === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "0b6f2a10-0011-4e11-9a11-000000000009",
+      "name": "Use test reply",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        -240
+      ],
+      "parameters": {
+        "jsCode": "// A saved reply from the unit route: no hold, no call, no cost.\nconst t = $('Build request').first().json.test_reply;\nconst isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);\nconst status = isObject(t) && t.status !== undefined ? t.status : 200;\nconst body = isObject(t) && Object.prototype.hasOwnProperty.call(t, 'body') ? t.body : t;\nreturn [{ json: { call: { status, body, usage: null, call_note: 'test reply: no hold, no call' }, cost_usd: null } }];\n"
+      }
+    },
+    {
+      "id": "0b6f2a10-0011-4e11-9a11-00000000000a",
+      "name": "Hold for one call",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1760,
+        0
+      ],
+      "notes": "The database works out the hold from its prices table: the request at 3 characters a token plus 4,096 output tokens, x 3 tries (Retry On Fail below makes up to 3). Refused, with nothing written, when it doesn't fit under the search's cap.",
+      "credentials": {
+        "postgres": {
+          "id": "REPLACE_ME",
+          "name": "leadgen_app (leadgen)"
+        }
+      },
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH p AS (SELECT $1::jsonb AS j)\nSELECT r.allowed, r.spend_id, r.hold_usd::text AS hold_usd, r.reason\n  FROM p, reserve_spend((p.j ->> 'search_id')::bigint, 'gemini-3-8-flash', 'classify',\n                        jsonb_build_object('input_tokens', (p.j ->> 'input_tokens')::bigint, 'output_tokens', 4096), 3,\n                        (p.j ->> 'company_id')::bigint) r;",
+        "options": {
+          "queryReplacement": "={{ [ { search_id: $json.search_id, company_id: $json.company_id, input_tokens: $json.input_tokens_hold } ] }}"
+        }
+      }
+    },
+    {
+      "id": "0b6f2a10-0011-4e11-9a11-00000000000b",
+      "name": "Hold allowed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1980,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "0b6f2a10-0011-4e11-9a11-0000000000cb",
+              "leftValue": "={{ $json.allowed === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "0b6f2a10-0011-4e11-9a11-00000000000c",
+      "name": "Pace",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2200,
+        -120
+      ],
+      "parameters": {
+        "jsCode": "// At most one Gemini call every 2 s (Phase 0's gap): companies are classified\n// one after another, and each waits 2 s before its call.\nawait new Promise((resolve) => setTimeout(resolve, 2000));\nreturn [{ json: { pacing: 'done' } }];\n"
+      }
+    },
+    {
+      "id": "0b6f2a10-0011-4e11-9a11-00000000000d",
+      "name": "Ask Gemini",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2420,
+        -120
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput",
+      "notes": "Gemini API, generateContent on the pinned model gemini-3.8-flash: the key comes from the n8n credential 'Gemini (lead gen)' (Header Auth, x-goog-api-key). 30 s timeout; Retry On Fail, 3 tries, 2 s apart. Grounding with Google Search is never turned on (it keeps prompts 30 days).",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_ME",
+          "name": "Gemini (lead gen)"
+        }
+      },
+      "parameters": {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($('Build request').first().json.body) }}",
+        "options": {
+          "timeout": 30000,
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "0b6f2a10-0011-4e11-9a11-00000000000e",
+      "name": "Gemini reply",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2640,
+        -200
+      ],
+      "parameters": {
+        "jsCode": "// Gemini answered (HTTP 200). Its usage, for the actual cost: every prompt token\n// at the input price (cached tokens aren't discounted) and thoughts added to the\n// output, so the cost errs over, not under (Phase 0's cost_usd). No usable usage\n// leaves it blank, and the call is counted at its full hold.\nconst reply = $input.first().json;\nconst u = reply && typeof reply === 'object' ? reply.usageMetadata : null;\nconst whole = (v) => Number.isInteger(v) && v >= 0;\nlet usage = null;\nif (u && typeof u === 'object' && whole(u.promptTokenCount)\n    && (u.candidatesTokenCount === undefined || whole(u.candidatesTokenCount))\n    && (u.thoughtsTokenCount === undefined || whole(u.thoughtsTokenCount))) {\n  usage = { input_tokens: u.promptTokenCount, output_tokens: (u.candidatesTokenCount || 0) + (u.thoughtsTokenCount || 0) };\n}\nreturn [{ json: { status: 200, body: reply, usage, call_note: '' } }];\n"
+      }
+    },
+    {
+      "id": "0b6f2a10-0011-4e11-9a11-00000000000f",
+      "name": "Call failed",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2640,
+        -40
+      ],
+      "parameters": {
+        "jsCode": "// The call still failed after its 3 tries. A busy or failing service (429, 5xx)\n// or no answer (time-out, no connection) is a failed reply for this company: set\n// aside as a bad AI reply, never a verdict, and the run goes on. Anything else\n// (a bad key, a bad request, the model gone) would fail every company the same\n// way, so it stops the run loudly: marked refused here, its hold settled next\n// (Record actual cost), then Reply to check stops the run (MVP session 1: a throw\n// here left the hold open). The key is never in the message.\nconst e = $input.first().json.error !== undefined ? $input.first().json.error : $input.first().json;\nconst text = typeof e === 'string' ? e : JSON.stringify(e || {});\nconst message = String((e && typeof e === 'object' && e.message) || text).slice(0, 200);\nlet code = 0;\nfor (const v of e && typeof e === 'object' ? [e.httpCode, e.status, e.statusCode] : []) {\n  if (/^[1-5][0-9]{2}$/.test(String(v))) { code = Number(v); break; }\n}\nif (!code) {\n  const m = /^\\s*([1-5][0-9]{2})\\b/.exec(message) || /status code ([1-5][0-9]{2})/i.exec(text)\n    || /\"(?:httpCode|status|statusCode)\"\\s*:\\s*\"?([1-5][0-9]{2})\\b/.exec(text);\n  if (m) code = Number(m[1]);\n}\nconst noAnswer = /timeout|timed out|ETIMEDOUT|ECONNABORTED|ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|socket hang up/i.test(text);\nif (code === 429 || code >= 500 || (!code && noAnswer)) {\n  return [{ json: { status: code, body: null, usage: null,\n    call_note: code ? `HTTP ${code} after 3 tries` : 'no answer after 3 tries (timed out or no connection)' } }];\n}\nreturn [{ json: { status: code, body: null, usage: null, call_note: code ? `HTTP ${code}, refused` : 'refused',\n  refused: `Gemini refused the request${code ? ` (HTTP ${code})` : ''}: ${message}` } }];\n"
+      }
+    },
+    {
+      "id": "0b6f2a10-0011-4e11-9a11-000000000010",
+      "name": "Record actual cost",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        2860,
+        -120
+      ],
+      "notes": "The call is costed from the reply's usage (prices table), or at its full hold when there's none (a call with no usable reply). Retries aren't counted: not known to be charged.",
+      "credentials": {
+        "postgres": {
+          "id": "REPLACE_ME",
+          "name": "leadgen_app (leadgen)"
+        }
+      },
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH p AS (SELECT $1::jsonb AS j),\nheld AS (SELECT s.spend_id, s.hold_usd FROM spend s, p WHERE s.spend_id = (p.j ->> 'spend_id')::bigint),\nins AS (\n  INSERT INTO spend_actual (spend_id, cost_usd, units, unit, cost_basis)\n  SELECT h.spend_id,\n         CASE WHEN jsonb_typeof(p.j -> 'usage') = 'object' THEN price_usd('gemini-3-8-flash', p.j -> 'usage')\n              ELSE h.hold_usd END,\n         CASE WHEN jsonb_typeof(p.j -> 'usage') = 'object'\n              THEN (p.j -> 'usage' ->> 'input_tokens')::numeric + (p.j -> 'usage' ->> 'output_tokens')::numeric\n              ELSE 0 END,\n         'tokens',\n         CASE WHEN jsonb_typeof(p.j -> 'usage') = 'object'\n              THEN format('%s input and %s output tokens (thinking included) at the list price; retries not counted',\n                          p.j -> 'usage' ->> 'input_tokens', p.j -> 'usage' ->> 'output_tokens')\n              ELSE 'no usage in the reply: counted at its full hold' END\n    FROM held h, p\n  RETURNING spend_id, cost_usd)\nSELECT ins.spend_id, ins.cost_usd::text AS cost_usd, p.j -> 'call' AS call\n  FROM ins, p;",
+        "options": {
+          "queryReplacement": "={{ [ { spend_id: $('Hold for one call').first().json.spend_id, usage: $json.usage, call: $json } ] }}"
+        }
+      }
+    },
+    {
+      "id": "0b6f2a10-0011-4e11-9a11-000000000011",
+      "name": "Reply to check",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3080,
+        -120
+      ],
+      "parameters": {
+        "jsCode": "// The reply, with the pages exactly as sent, for the reply check. The call's\n// note and cost ride along (carry) to the result. A refused call stops the run\n// here, after Record actual cost has settled its hold.\nconst j = $input.first().json;\nconst call = j.call || {};\nif (call.refused) throw new Error(`${call.refused} (its hold is settled)`);\nconst b = $('Build request').first().json;\nreturn [{ json: { status: call.status, body: call.body, pages: b.pages_sent, model: b.model, segments: b.segments,\n  carry: { call_note: call.call_note || '', cost_usd: j.cost_usd === null || j.cost_usd === undefined ? null : Number(j.cost_usd),\n    usage: call.usage || null } } }];\n"
+      }
+    },
+    {
+      "id": "0b6f2a10-0011-4e11-9a11-000000000012",
+      "name": "Check reply",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.1,
+      "position": [
+        3300,
+        -120
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "value": "LgCheckReply0001",
+          "mode": "id"
+        },
+        "mode": "once",
+        "options": {}
+      }
+    },
+    {
+      "id": "0b6f2a10-0011-4e11-9a11-000000000013",
+      "name": "Result to save",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3520,
+        -120
+      ],
+      "parameters": {
+        "jsCode": "// What to save. A failure is a bad AI reply: the company is set aside with the\n// reason, never given a verdict. A segment is stored as a slug (\"not stated\"\n// becomes not_stated); a blank quote or page is stored blank.\nconst b = $('Build request').first().json;\nconst r = $input.first().json;\nconst bad = Boolean(r.failure);\nconst carry = r.carry || {};\nconst reason = bad ? `bad AI reply: ${r.failure}${carry.call_note ? ` (${carry.call_note})` : ''}` : null;\nreturn [{ json: {\n  search_id: b.search_id, company_id: b.company_id, profile: b.profile, model: b.model, save: b.save, ref: b.ref,\n  outcome: bad ? 'bad_ai_reply' : 'verdict', reason,\n  verdict: bad ? null : r.verdict, model_verdict: r.model_verdict, segment: bad || !r.segment ? null : r.segment.replace(/ /g, '_'),\n  confidence: bad ? null : r.confidence, quote: bad ? null : r.quote, page: bad ? null : r.page,\n  quote_found: r.quote_found === true, quote_note: r.quote_note || '', failure: r.failure || '',\n  model_version: r.model_version || '', cost_usd: carry.cost_usd, usage: carry.usage,\n} }];\n"
+      }
+    },
+    {
+      "id": "0b6f2a10-0011-4e11-9a11-000000000014",
+      "name": "Not classified: no hold",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2200,
+        120
+      ],
+      "parameters": {
+        "jsCode": "// The hold was refused (the spend cap, or the search isn't running): no call.\n// The company is set aside for this search with the reason.\nconst b = $('Build request').first().json;\nconst hold = $input.first().json;\nreturn [{ json: {\n  search_id: b.search_id, company_id: b.company_id, profile: b.profile, model: b.model, save: b.save, ref: b.ref,\n  outcome: 'no_hold', reason: `not classified: ${hold.reason || 'no hold given'}`,\n  verdict: null, model_verdict: null, segment: null, confidence: null, quote: null, page: null,\n  quote_found: false, quote_note: '', failure: '', model_version: '', cost_usd: null, usage: null,\n} }];\n"
+      }
+    },
+    {
+      "id": "0b6f2a10-0011-4e11-9a11-000000000015",
+      "name": "Save result",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        3740,
+        0
+      ],
+      "notes": "A verdict goes into classifications (only when save is true and the company is known; one per company, profile and model) and marks the company done in stage_status. A bad AI reply or a refused hold is never a verdict: the company is set aside for this search with the reason.",
+      "credentials": {
+        "postgres": {
+          "id": "REPLACE_ME",
+          "name": "leadgen_app (leadgen)"
+        }
+      },
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH p AS (SELECT $1::jsonb AS j),\ncompany AS (\n  SELECT surviving_company((p.j ->> 'company_id')::bigint) AS company_id\n    FROM p\n   WHERE (p.j ->> 'save')::boolean AND p.j ->> 'company_id' IS NOT NULL),\nverdict AS (\n  INSERT INTO classifications (company_id, profile, model, verdict, segment, confidence, quote, page_url, search_id)\n  SELECT c.company_id, p.j ->> 'profile', p.j ->> 'model', p.j ->> 'verdict', p.j ->> 'segment',\n         (p.j ->> 'confidence')::numeric, nullif(p.j ->> 'quote', ''), nullif(p.j ->> 'page', ''),\n         (p.j ->> 'search_id')::bigint\n    FROM p, company c\n   WHERE p.j ->> 'outcome' = 'verdict'\n  ON CONFLICT (company_id, profile, model) DO NOTHING\n  RETURNING classification_id),\nmarked AS (\n  UPDATE stage_status st\n     SET stage = 'classify',\n         state = CASE WHEN p.j ->> 'outcome' = 'verdict' THEN 'done' ELSE 'set_aside' END,\n         reason = CASE WHEN p.j ->> 'outcome' = 'verdict' THEN NULL ELSE p.j ->> 'reason' END,\n         updated_at = now()\n    FROM p, company c\n   WHERE st.search_id = (p.j ->> 'search_id')::bigint AND surviving_company(st.company_id) = c.company_id\n  RETURNING st.company_id)\nSELECT CASE WHEN p.j ->> 'outcome' = 'verdict' AND EXISTS (SELECT 1 FROM company)\n             AND NOT EXISTS (SELECT 1 FROM verdict) THEN 'already_classified'\n            ELSE p.j ->> 'outcome' END AS outcome,\n       (SELECT count(*) FROM verdict) AS verdicts_saved,\n       (SELECT count(*) FROM marked) AS marked,\n       p.j AS result\n  FROM p;",
+        "options": {
+          "queryReplacement": "={{ [ $json ] }}"
+        }
+      }
+    },
+    {
+      "id": "0b6f2a10-0011-4e11-9a11-000000000016",
+      "name": "Classify result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3960,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// One item back to the caller: what happened to this company, and its verdict.\nconst r = $input.first().json;\nif (!r || !r.result) throw new Error('The classify result was not saved');\nconst res = r.result;\nreturn [{ json: { ...res, outcome: r.outcome, saved: Number(r.verdicts_saved || 0) > 0 } }];\n"
+      }
+    }
+  ],
+  "connections": {
+    "Start": {
+      "main": [
+        [
+          {
+            "node": "Check input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check input": {
+      "main": [
+        [
+          {
+            "node": "Read prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read prompt": {
+      "main": [
+        [
+          {
+            "node": "Prompt text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prompt text": {
+      "main": [
+        [
+          {
+            "node": "Read profile",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read profile": {
+      "main": [
+        [
+          {
+            "node": "Profile text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Profile text": {
+      "main": [
+        [
+          {
+            "node": "Build request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build request": {
+      "main": [
+        [
+          {
+            "node": "Test reply?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Use test reply": {
+      "main": [
+        [
+          {
+            "node": "Reply to check",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Hold for one call": {
+      "main": [
+        [
+          {
+            "node": "Hold allowed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pace": {
+      "main": [
+        [
+          {
+            "node": "Ask Gemini",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gemini reply": {
+      "main": [
+        [
+          {
+            "node": "Record actual cost",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Call failed": {
+      "main": [
+        [
+          {
+            "node": "Record actual cost",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record actual cost": {
+      "main": [
+        [
+          {
+            "node": "Reply to check",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reply to check": {
+      "main": [
+        [
+          {
+            "node": "Check reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check reply": {
+      "main": [
+        [
+          {
+            "node": "Result to save",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Result to save": {
+      "main": [
+        [
+          {
+            "node": "Save result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Not classified: no hold": {
+      "main": [
+        [
+          {
+            "node": "Save result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save result": {
+      "main": [
+        [
+          {
+            "node": "Classify result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Test reply?": {
+      "main": [
+        [
+          {
+            "node": "Use test reply",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Hold for one call",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Hold allowed?": {
+      "main": [
+        [
+          {
+            "node": "Pace",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Not classified: no hold",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask Gemini": {
+      "main": [
+        [
+          {
+            "node": "Gemini reply",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Call failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "errorWorkflow": "LgErrorWorkflow1",
+    "callerPolicy": "workflowsFromAList",
+    "callerIds": "LgMainPipeline01,LgTestWebhook001",
+    "saveDataSuccessExecution": "none"
+  },
+  "active": false,
+  "pinData": {},
+  "tags": []
+}
