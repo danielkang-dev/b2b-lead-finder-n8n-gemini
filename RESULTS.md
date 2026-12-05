@@ -33,7 +33,7 @@ The tool's verdicts were compared with 52 companies I had screened by hand on my
 
 ## One real search: Toronto, 100 km (11 November 2026, a dry run)
 
-Three segments, with a US$1 cap. It completed in **15 min 41 s**.
+Three segments, with a US$1 cap. It completed in **15 min 41 s**. "Dry run" is the tool's preview mode: real, paid website searches and AI checks, capped at US$1.
 
 | Stage | Count | Share of the stage before |
 |---|---|---|
